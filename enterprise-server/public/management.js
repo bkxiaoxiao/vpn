@@ -29,9 +29,8 @@ function departmentFilter() {
 }
 employeeTable = function () {
   const rows = filteredEmployees();
-  return table([`<input type="checkbox" id="select-employees" aria-label="全选当前筛选员工" ${rows.length && rows.every((e) => selectedEmployees.has(e.id)) ? "checked" : ""}>`, "员工 / 飞书身份", "部门", "资源池", "设备", "区间用量", "授权状态", ""], rows.map((e) => {
-    const u = usageData.employees.find((x) => x.employeeId === e.id);
-    return `<tr><td><input type="checkbox" data-select-employee="${esc(e.id)}" aria-label="选择 ${esc(e.name)}" ${selectedEmployees.has(e.id) ? "checked" : ""}></td><td><div class="employee"><span class="avatar">${esc(e.name.slice(0, 1))}</span><span><strong>${esc(e.name)}</strong><small>${esc(e.openId)}</small></span></div></td><td>${esc(e.dept)}</td><td>${e.poolIds.map((id) => esc(state.pools.find((p) => p.id === id)?.name || "已删除")).join("、") || "尚未分配"}</td><td>${e.devices.filter((d) => !d.revokedAt).length} 台</td><td>${u?.metered ? bytes(u.uploadBytes + u.downloadBytes) : '<span class="muted">暂无计量采样</span>'}</td><td>${badge(e.enabled ? "已授权" : e.directoryState === "active" ? "待授权" : "已停用")}</td><td><button class="text-link" data-employee="${e.id}">管理</button></td></tr>`;
+  return table([`<input type="checkbox" id="select-employees" aria-label="全选当前筛选员工" ${rows.length && rows.every((e) => selectedEmployees.has(e.id)) ? "checked" : ""}>`, "员工 / 飞书身份", "部门", "资源池", "设备", "授权状态", ""], rows.map((e) => {
+    return `<tr><td><input type="checkbox" data-select-employee="${esc(e.id)}" aria-label="选择 ${esc(e.name)}" ${selectedEmployees.has(e.id) ? "checked" : ""}></td><td><div class="employee"><span class="avatar">${esc(e.name.slice(0, 1))}</span><span><strong>${esc(e.name)}</strong><small>${esc(e.openId)}</small></span></div></td><td>${esc(e.dept)}</td><td>${e.poolIds.map((id) => esc(state.pools.find((p) => p.id === id)?.name || "已删除")).join("、") || "尚未分配"}</td><td>${e.devices.filter((d) => !d.revokedAt).length} 台</td><td>${badge(e.enabled ? "已授权" : e.directoryState === "active" ? "待授权" : "已停用")}</td><td><button class="text-link" data-employee="${e.id}">管理</button></td></tr>`;
   }));
 };
 employees = function () {
@@ -73,16 +72,103 @@ actions["batch-employees"] = batchEmployees;
 actions["clear-employees"] = () => { selectedEmployees.clear(); render(); };
 
 function nodeTable(nodes, resourceId) {
-  return table(["节点名称", "协议", "服务器", "端口", "所属资源池"], nodes.map((n) => {
+  return table(["节点名称", "协议", "服务器", "端口", "所属资源池", "操作"], nodes.map((n) => {
     const pools = state.pools.filter((p) => Array.isArray(p.nodeSelections)
       ? p.nodeSelections.some((s) => s.resourceId === resourceId && s.nodeIds.includes(n.id))
       : p.sourceIds.includes(resourceId));
-    return `<tr><td><strong>${esc(n.name)}</strong>${n.compatibilityIssue ? `<br><small>${esc(n.compatibilityIssue)}</small>` : ''}</td><td>${esc(n.protocol)}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td></tr>`;
+    return `<tr><td><strong>${esc(n.name)}</strong>${n.modified ? '<small>本地修改</small>' : ''}${n.compatibilityIssue ? `<br><small>${esc(n.compatibilityIssue)}</small>` : ''}</td><td>${esc(n.protocol)}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td><td><div class="resource-row-actions"><button type="button" class="text-link" data-edit-node="${n.id}" data-source="${resourceId}">编辑</button><button type="button" class="text-link danger-text" data-delete-node="${n.id}" data-source="${resourceId}">删除</button>${n.modified ? `<button type="button" class="text-link" data-reset-node="${n.id}" data-source="${resourceId}">重置修改</button>` : ''}</div></td></tr>`;
   }));
 }
 resourcesTable = function (rows) {
-  return originalResourcesTable(rows) + rows.map((r) => `<details class="node-expander"><summary>${esc(r.name)} · 展开 ${r.nodeCount} 个节点</summary>${nodeTable(r.nodeDetails || [], r.id)}</details>`).join("");
+  return resourceRows(rows) + rows.map((r) => `<details class="node-expander"><summary>${esc(r.name)} · 展开 ${r.nodeCount} 个节点${r.removedNodes?.length ? ` · 已删除 ${r.removedNodes.length} 个` : ''}</summary>${nodeTable(r.nodeDetails || [], r.id)}${removedNodeRows(r)}</details>`).join("");
 };
+function subscriptionSummary(r) {
+  const s = r.subscriptionInfo;
+  const error = r.refreshErrorAt || r.infoErrorAt;
+  if (!s) return `<span class="muted">${r.sourceType === 'manual' ? '手动节点，无订阅统计' : error ? '检测失败，请重试' : '尚未检测，请刷新订阅'}</span>`;
+  if (!s.available) return `<span class="muted">上游未提供流量及到期信息</span><small>检测于 ${fmtDate(s.checkedAt)}</small>${error ? '<small class="danger-text">本次检测失败，显示上次结果</small>' : ''}`;
+  const traffic = s.unlimited ? '上游标记不限量' : s.remainingBytes !== null ? `剩余 ${bytes(s.remainingBytes)}` : '剩余流量：未提供';
+  const usage = s.usedBytes !== null ? `已用 ${bytes(s.usedBytes)}${s.totalBytes > 0 ? ' / ' + bytes(s.totalBytes) : ''}` : s.totalBytes > 0 ? '总量 ' + bytes(s.totalBytes) : '';
+  const expiry = s.expiresAt ? `${Date.parse(s.expiresAt) < Date.now() ? '已到期' : '到期'}：${fmtDate(s.expiresAt)}` : s.noExpiry ? '上游标记不过期' : '到期：未提供';
+  return `<strong>${esc(traffic)}</strong>${usage ? `<small>${esc(usage)}</small>` : ''}<small>${esc(expiry)}</small>${error ? '<small class="danger-text">检测失败，当前为上次数据</small>' : ''}`;
+}
+function resourceRows(rows) {
+  return table(['资源名称 / 供应商', '格式 / 节点', '剩余流量 / 到期', '最近同步', '操作'], rows.map(r => `<tr>
+    <td><div class="resource-title"><span class="resource-icon">${icon('globe')}</span><span><strong>${esc(r.name)}</strong><small>${esc(r.vendor)} · ${esc(r.sourceType === 'subscription' ? '订阅' : '手动节点')}</small></span></div></td>
+    <td>${esc(r.format)} · ${r.nodeCount} 个<small>${badge(r.status)}</small></td>
+    <td class="subscription-summary">${subscriptionSummary(r)}</td><td>${fmtDate(r.updatedAt)}${r.subscriptionInfo?.checkedAt ? `<small>信息检测 ${fmtDate(r.subscriptionInfo.checkedAt)}</small>` : ''}</td>
+    <td><div class="resource-row-actions"><button class="text-link" data-resource="${r.id}">详情</button><button class="text-link" data-edit-resource="${r.id}">编辑</button>${r.sourceType === 'subscription' ? `<button class="text-link" data-refresh-resource="${r.id}">刷新</button>` : ''}<button class="text-link danger-text" data-delete-resource="${r.id}">删除</button></div></td></tr>`));
+}
+function removedNodeRows(r) {
+  if (!r.removedNodes?.length) return '';
+  return `<details class="node-expander"><summary>节点回收站 · ${r.removedNodes.length} 个</summary>${table(['节点名称', '删除时间', '操作'], r.removedNodes.map(n => `<tr><td>${esc(n.name)}</td><td>${fmtDate(n.removedAt)}</td><td><button type="button" class="text-link" data-restore-node="${n.id}" data-source="${r.id}">恢复节点</button></td></tr>`))}</details>`;
+}
+function resourceDetails(r) {
+  modal('资源与节点明细', esc(r.name), `<div class="resource-info-card subscription-summary">${subscriptionSummary(r)}<small>供应商返回的账户总量，以供应商账单为准。</small></div>
+    <p class="guide-text">上游地址和节点密钥不回显。编辑后需发布新版本；删除会在后续配置下发时排除节点。节点删除与本地修改会在订阅刷新后保留。</p>
+    ${r.sourceType === 'subscription' ? `<button type="button" class="btn" data-inspect-resource="${r.id}">检测流量 / 到期信息</button><p class="form-hint">只更新供应商信息，不修改节点和配置发布。</p>` : ''}
+    ${nodeTable(r.nodeDetails || [], r.id)}${removedNodeRows(r)}`, null);
+  $('#overlay .modal').classList.add('wide-modal');
+}
+function resourceImpact(r, nodeId) {
+  return state.pools.filter(p => Array.isArray(p.nodeSelections) ? p.nodeSelections.some(s => s.resourceId === r.id && (!nodeId || s.nodeIds.includes(nodeId))) : p.sourceIds.includes(r.id)).map(p => p.name);
+}
+function editResource(r) {
+  modal('编辑订阅 / 节点资源', esc(r.name), `${field('资源名称','name',r.name)}${field('供应商','vendor',r.vendor)}${field('格式标签','format',r.format)}
+    ${select('更新节点来源','sourceAction',[['keep','保留现有来源和节点'],['url','替换为新的 HTTPS 订阅'],['content','替换为手动节点 / 配置（停止订阅刷新）']],'keep')}
+    <label class="field"><span>新的 HTTPS 订阅链接</span><input name="url" type="url" autocomplete="off" placeholder="仅替换时填写；现有地址不回显"></label>
+    <label class="field"><span>新的节点链接 / Clash / sing-box 配置</span><textarea name="content" rows="5" autocomplete="off" placeholder="仅替换节点时填写；密钥不回显"></textarea></label>
+    <p class="form-hint">保存名称等信息不会覆盖原订阅地址或密钥。替换来源会重新解析；资源池中的失效节点需重新选择并发布。</p>`, '保存修改', async d => {
+      const body = { name:d.get('name'), vendor:d.get('vendor'), format:d.get('format'), version:r.version };
+      const mode = d.get('sourceAction');
+      if (mode !== 'keep') { const key = mode === 'url' ? 'url' : 'content'; body[key] = d.get(key).trim(); if (!body[key]) throw Error('请填写新的订阅链接或配置'); }
+      const result = await api('/resources/'+r.id,'PUT',body); close(); await reload();
+      notify('资源已保存；节点变更需发布新版本'+(result.warnings.length ? '；'+result.warnings.join('；') : ''));
+    });
+}
+function editNode(r, n) {
+  modal('编辑节点', `${esc(r.name)} · ${esc(n.protocol)}`, `${field('节点名称','name',n.name)}${field('服务器域名 / IP','server',n.server)}${field('端口','port',n.port,'number')}
+    <label class="field"><span>替换节点连接配置（选填）</span><textarea name="content" rows="5" autocomplete="off" placeholder="一条节点 URI 或只含一条出站的 sing-box JSON"></textarea><small>留空保留原协议与密钥；修改密码或协议时粘贴完整新节点。</small></label>
+    <p class="form-hint">修改保存在本地并优先于供应商刷新。节点 ID 与资源池选择保持；发布后生效。“重置修改”可恢复上游节点。</p>`, '保存节点', d => {
+      const body = { version:r.version };
+      if (d.get('name') !== n.name) body.name = d.get('name');
+      if (d.get('server') !== n.server) body.server = d.get('server');
+      if (Number(d.get('port')) !== n.port) body.port = Number(d.get('port'));
+      if (d.get('content').trim()) body.content = d.get('content').trim();
+      return done(`/resources/${r.id}/nodes/${n.id}`,'PUT',body,'节点已保存；请发布新版本');
+    });
+}
+function confirmResourceAction(r, action, n) {
+  const deleting = action === 'delete', restoring = action === 'restore';
+  const target = n ? n.name : r.name, affected = resourceImpact(r,n?.id);
+  const verb = deleting ? '删除' : restoring ? '恢复' : '重置修改';
+  modal(`${verb}${n ? '节点' : '资源'}`, esc(target), `<p class="guide-text">${deleting ? '移入回收站，可恢复。后续下发配置会排除此资源/节点；已连接客户端在下次同步后停止使用相关线路。' : restoring ? '恢复后保留原资源池选择；历史已发布配置中的原线路可再次下发。' : '移除本地覆盖，恢复供应商原节点。发布新版本后生效。'}</p>
+    <p class="guide-text">关联资源池：${esc(affected.join('、') || '无')}。资源池和员工账号不会被删除。</p>`, `确认${verb}`, () => {
+      const path = `/resources/${r.id}${n ? '/nodes/'+n.id : ''}`;
+      return done(path+(deleting ? '' : '/'+(restoring ? 'restore' : 'reset')),deleting ? 'DELETE' : 'POST',{version:r.version},`${verb}成功`);
+    });
+}
+actions['resource-trash'] = () => {
+  const rows = state.deletedResources || [];
+  modal('资源回收站','恢复保留原资源池关系；不会自动刷新或发布新版本。',table(['资源','供应商','删除时间','操作'],rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.vendor)}</td><td>${fmtDate(r.deletedAt)}</td><td><button type="button" class="text-link" data-restore-resource="${r.id}">恢复</button></td></tr>`)) || '<p>回收站为空</p>',null);
+  $('#overlay .modal').classList.add('wide-modal');
+};
+document.addEventListener('click', async e => {
+  const el = e.target.closest('button'); if (!el) return;
+  const action = ['editResource','deleteResource','restoreResource','refreshResource','inspectResource','editNode','deleteNode','restoreNode','resetNode'].find(k => el.dataset[k]);
+  if (!action) return; e.stopImmediatePropagation();
+  const nodeAction = action.endsWith('Node');
+  const r = (action === 'restoreResource' ? state.deletedResources : state.resources).find(r => r.id === (nodeAction ? el.dataset.source : el.dataset[action]));
+  if (!r) return;
+  const n = nodeAction ? [...(r.nodeDetails || []),...(r.removedNodes || [])].find(n => n.id === el.dataset[action]) : null;
+  try {
+    if (action === 'editResource') editResource(r);
+    else if (action === 'editNode') editNode(r,n);
+    else if (action === 'refreshResource') { el.disabled=true; await api('/resources/'+r.id+'/refresh','POST',{}); await reload(); notify('订阅与流量信息已刷新；节点变更需发布'); }
+    else if (action === 'inspectResource') { el.disabled=true; const result=await api('/resources/'+r.id+'/info/refresh','POST',{}); await reload(); resourceDetails(state.resources.find(x=>x.id===r.id)); notify(result.subscriptionInfo.available ? '已更新供应商流量与到期信息；节点未修改' : '供应商本次未提供流量或到期信息；节点未修改'); }
+    else confirmResourceAction(r,action.startsWith('delete') ? 'delete' : action.startsWith('restore') ? 'restore' : 'reset',n);
+  } catch (error) { notify(error.message); } finally { el.disabled=false; }
+},true);
 editPool = function (p) {
   const selected = new Set();
   for (const r of state.resources) for (const n of r.nodeDetails || []) {
@@ -117,8 +203,7 @@ document.addEventListener("click", (e) => {
   if (el.dataset.resource) {
     e.stopImmediatePropagation();
     const r = state.resources.find((r) => r.id === el.dataset.resource);
-    modal("节点明细", esc(r.name), `<p class="guide-text">在资源池中按节点勾选并发布配置。此处不显示订阅链接或节点密钥。</p>${nodeTable(r.nodeDetails || [], r.id)}`, null);
-    $("#overlay .modal").classList.add("wide-modal");
+    resourceDetails(r);
   } else if (el.dataset.sourceSelect || el.dataset.sourceClear) {
     const id = el.dataset.sourceSelect || el.dataset.sourceClear;
     for (const input of document.querySelectorAll('[name="nodeKeys"]'))

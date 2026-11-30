@@ -1928,6 +1928,11 @@ button:disabled {
   margin-top: 5px;
 }
 .wide-modal { width: 860px; }
+.resource-row-actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+.danger-text { color:#b45648 !important; }
+.subscription-summary small, .subscription-summary strong { display:block; line-height:1.8; }
+.subscription-summary { white-space:normal; min-width:190px; }
+.resource-info-card { padding:16px; margin-bottom:14px; border:1px solid var(--line); border-radius:9px; background:#f8faf7; }
 .system-admins { border-top: 1px solid #e4ece5; margin-top: 22px; padding-top: 10px; }
 .system-admins .section-title { margin-bottom: 12px; gap: 12px; }
 .admin-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid #e4ece5; }

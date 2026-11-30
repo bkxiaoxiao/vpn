@@ -294,6 +294,20 @@ export async function createControlServer(config, options = {}) {
           await service.pool(await readJson(req), null, actor),
         );
       let match;
+      if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/info\/refresh$/)))
+        return json(res, 200, await service.resourceManager.inspect(match[1], actor));
+      if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/refresh$/)))
+        return json(res, 200, await service.refreshResource(match[1], actor));
+      if (m === "PUT" && (match = p.match(/^\/api\/resources\/([^/]+)$/)))
+        return json(res, 200, await service.resourceManager.edit(match[1], await readJson(req), actor));
+      if (m === "DELETE" && (match = p.match(/^\/api\/resources\/([^/]+)$/)))
+        return json(res, 200, await service.resourceManager.remove(match[1], await readJson(req), actor));
+      if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/restore$/)))
+        return json(res, 200, await service.resourceManager.remove(match[1], await readJson(req), actor, true));
+      if (["PUT", "DELETE"].includes(m) && (match = p.match(/^\/api\/resources\/([^/]+)\/nodes\/([^/]+)$/)))
+        return json(res, 200, await service.resourceManager.node(match[1], match[2], await readJson(req), actor, m === "DELETE" ? "delete" : "edit"));
+      if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/nodes\/([^/]+)\/(restore|reset)$/)))
+        return json(res, 200, await service.resourceManager.node(match[1], match[2], await readJson(req), actor, match[3]));
       if (m === "PUT" && (match = p.match(/^\/api\/pools\/([^/]+)$/)))
         return json(
           res,

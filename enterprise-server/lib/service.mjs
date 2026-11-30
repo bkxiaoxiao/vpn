@@ -1,7 +1,8 @@
 import { id, now, hash, text, fail, publicEmployee } from "./security.mjs";
-import { parseNodes, fetchSubscription } from "./subscriptions.mjs";
+import { fetchSubscriptionDetails as fetchSubscription } from "./subscriptions.mjs";
 import { poolNodes, validateSelections } from "./resource-selection.mjs";
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
+import { ResourceManager, resourceView } from "./resource-management.mjs";
 
 export class ControlService {
   constructor(db, vault, config, fetcher = fetchSubscription) {
@@ -52,16 +53,10 @@ export class ControlService {
         .map((k) => this.db.list(k))
         .concat(this.db.get("settings", "main")),
     );
-    const publicResources = resources.map(({ encrypted, ...r }) => ({
-      ...r,
-      nodes: r.nodeCount,
-      nodeDetails: this.vault.open(encrypted).nodes.map(
-        ({ id, name, protocol, server, port, outbound }) => ({ id, name, protocol, server, port, compatibilityIssue: clientCompatibility(outbound) }),
-      ),
-      updated: r.updatedAt || "尚未同步",
-    }));
+    const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault));
     return {
       resources: publicResources,
+      deletedResources: resources.filter(r => r.deletedAt).map(r => ({ id:r.id, name:r.name, vendor:r.vendor, version:r.version || 0, deletedAt:r.deletedAt })),
       pools: pools.map((p) => ({
         ...p,
         count: new Set(poolNodes(p, resources, this.vault).map((n) => n.id)).size,
@@ -87,61 +82,14 @@ export class ControlService {
       },
     };
   }
-  async addResource(body, actor) {
-    const name = text(body.name, "资源名称", 100),
-      vendor = text(body.vendor, "供应商", 100);
-    let content, sourceUrl;
-    if (body.url) {
-      sourceUrl = text(body.url, "订阅链接", 4096);
-      content = await this.fetcher(sourceUrl);
-    } else content = text(body.content, "节点或配置", 2 * 1024 * 1024);
-    const { nodes, warnings } = parseNodes(content);
-    const r = {
-      id: id(),
-      name,
-      vendor,
-      format: body.format ? text(body.format, "资源格式", 30) : "自动识别",
-      nodeCount: nodes.length,
-      status: "已解析",
-      createdAt: now(),
-      updatedAt: now(),
-      encrypted: this.vault.seal({ sourceUrl, nodes }),
-    };
-    await this.db.tx(async (t) => {
-      await t.put("resources", r.id, r);
-      await this.audit(t, "导入资源", name, actor);
-    });
-    return { id: r.id, nodeCount: nodes.length, warnings };
-  }
-  async refreshResource(resourceId, actor) {
-    const r = await this.db.get("resources", resourceId);
-    if (!r) fail("资源不存在", 404);
-    const { sourceUrl } = this.vault.open(r.encrypted);
-    if (!sourceUrl) return { id: r.id, skipped: true };
-    const parsed = parseNodes(await this.fetcher(sourceUrl));
-    await this.db.tx(async (t) => {
-      const current = await t.get("resources", r.id);
-      if (!current || current.encrypted !== r.encrypted)
-        fail("资源已变更，请重试", 409);
-      await t.put("resources", r.id, {
-        ...current,
-        nodeCount: parsed.nodes.length,
-        updatedAt: now(),
-        status: "已解析",
-        encrypted: this.vault.seal({ sourceUrl, nodes: parsed.nodes }),
-      });
-      await this.audit(t, "更新订阅", r.name, actor);
-    });
-    return {
-      id: r.id,
-      nodeCount: parsed.nodes.length,
-      warnings: parsed.warnings,
-    };
-  }
+  get resourceManager() { return new ResourceManager(this.db, this.vault, this.fetcher, this.audit.bind(this)); }
+  async addResource(body, actor) { return this.resourceManager.add(body, actor); }
+  async refreshResource(resourceId, actor) { return this.resourceManager.refresh(resourceId, actor); }
   async refreshAll(actor, { dueOnly = false } = {}) {
     const results = [],
       settings = await this.db.get("settings", "main");
     for (const r of await this.db.list("resources")) {
+      if (r.deletedAt) continue;
       if (
         dueOnly &&
         r.updatedAt &&
@@ -154,16 +102,13 @@ export class ControlService {
         results.push(await this.refreshResource(r.id, actor));
       } catch {
         results.push({ id: r.id, error: "订阅更新失败，已保留原配置" });
-        await this.db.tx(async (t) => {
-          await this.audit(t, "订阅更新失败", r.name, actor);
-        });
       }
     }
     return results;
   }
   async pool(body, poolId, actor) {
     return this.db.tx(async (t) => {
-      const resources = await t.list("resources");
+      const resources = (await t.list("resources")).filter(r => !r.deletedAt);
       const sourceIds = Array.isArray(body.sourceIds)
         ? [...new Set(body.sourceIds)]
         : [];
@@ -441,7 +386,13 @@ export class ControlService {
     const granted = new Set(
       employee.poolIds.filter((p) => currentPools.some((x) => x.id === p)),
     );
-    const pools = snapshot.filter((p) => granted.has(p.id) && p.nodes.length);
+    const resources = await t.list("resources");
+    const removed = new Map(resources.map(r => [r.id, { deleted: !!r.deletedAt, nodes: this.vault.open(r.encrypted).removedNodes || {} }]));
+    // Published data stays immutable. Explicit deletions also gate old releases
+    // and rollbacks so removed credentials cannot be delivered again.
+    const pools = snapshot.filter(p => granted.has(p.id)).map(p => ({ ...p,
+      nodes: p.nodes.filter(n => { const source = removed.get(n.resourceId); return !source?.deleted && !source?.nodes[n.id]; })
+    })).filter(p => p.nodes.length);
     const nodes = pools.flatMap((p) => p.nodes);
     if (!nodes.length) fail("没有获授权的已发布节点", 403);
     const dedup = [...new Map(nodes.map((n) => [n.id, n])).values()];

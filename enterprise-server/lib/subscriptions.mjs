@@ -5,6 +5,7 @@ import { parseDocument } from "yaml";
 import { createHash } from "node:crypto";
 import { fail } from "./security.mjs";
 import { clientCompatibility } from "./client-compatibility.mjs";
+import { parseSubscriptionInfo } from "./subscription-info.mjs";
 
 export function isPublicIp(ip) {
   const x = ip.toLowerCase();
@@ -34,7 +35,7 @@ export function isPublicIp(ip) {
     !x.startsWith("2001:0:")
   );
 }
-export async function fetchSubscription(input, redirects = 0) {
+export async function fetchSubscriptionDetails(input, redirects = 0) {
   let u;
   try {
     u = new URL(input);
@@ -79,6 +80,7 @@ export async function fetchSubscription(input, redirects = 0) {
             code: res.statusCode,
             location: res.headers.location,
             text: Buffer.concat(chunks).toString(),
+            userInfo: res.headers["subscription-userinfo"],
           }),
         );
         res.on("error", reject);
@@ -95,13 +97,16 @@ export async function fetchSubscription(input, redirects = 0) {
   });
   if ([301, 302, 303, 307, 308].includes(response.code)) {
     if (redirects >= 3 || !response.location) fail("订阅重定向无效");
-    return fetchSubscription(
+    return fetchSubscriptionDetails(
       new URL(response.location, u).toString(),
       redirects + 1,
     );
   }
   if (response.code !== 200) fail(`订阅返回 HTTP ${response.code}`);
-  return response.text;
+  return { content: response.text, subscriptionInfo: parseSubscriptionInfo(response.userInfo) };
+}
+export async function fetchSubscription(input, redirects = 0) {
+  return (await fetchSubscriptionDetails(input, redirects)).content;
 }
 const supported = new Set([
   "shadowsocks",

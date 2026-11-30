@@ -229,3 +229,17 @@ sing-box 1.13 不支持 SOCKS+TLS 出站。资源与发布快照保留原始 TLS
 资源池支持 `nodeSelections: [{resourceId, nodeIds: [...]}]`，只发布勾选的节点。旧的 `sourceIds` 资源池保留整订阅行为；首次在新界面保存后转为明确选择，后续订阅新增节点不会自动授权。节点删除或凭证改变导致节点 ID 变化时，旧选择不会自动替换成其他节点；在资源池中重新勾选并发布。bootstrap 的 `nodeDetails` 仅包含 ID、名称、协议、服务器和端口，不含密钥或原订阅链接。
 
 批量接口请求字段为 `employeeIds`、`access: keep|enable|disable`、`poolMode: add|remove|replace`、`poolIds`。默认追加、保留原授权状态；替换可明确清空。失效员工/资源池或启用离职成员会整批拒绝。停用会撤销所选成员的会话和设备，审计记录保存精确目标与操作。按部门选择是本次成员快照，不是未来新成员自动授权规则。节点选择保存后需发布配置；批量分配已有的已发布资源池可在客户端下次同步生效。
+
+### 资源编辑、回收站和供应商信息
+
+“订阅与节点”支持修改资源名称、供应商、格式标签，保留或替换订阅 URL，也可替换成手动配置。原 URL、节点密码和完整配置不回显；空的替换输入保留原值。节点可独立改名称、服务器和端口，或粘贴一条完整节点替换连接凭证/协议。更改保持节点 ID 与资源池选择，作为加密的本地覆盖保存，订阅刷新后仍保留；“重置修改”恢复上游值。编辑后发布新版本才更新已发布节点。
+
+删除采用回收站，保留资源池选择、员工授权及审计。删除的资源/节点会被后续配置下发排除，包括旧发布版本和回滚；现有客户端在下次同步后停用相关线路。资源或节点恢复后，仍保留原资源池关系，历史已发布的线路可能再次下发。订阅刷新不会恢复相同 ID 的已删除节点；供应商新节点/新 ID 仍按原有明确选择规则处理。
+
+支持 `PUT/DELETE /api/resources/:id`、`POST /api/resources/:id/restore`、`POST /api/resources/:id/refresh`，以及 `PUT/DELETE /api/resources/:id/nodes/:nodeId`、节点 `POST .../restore` 和 `POST .../reset`。表单携带 `version`，并在事务中检查资源版本，避免与定时刷新互相覆盖。接口均要求后台管理员及现有同源校验；无需数据库结构迁移。
+
+导入和刷新收集最终响应的 `Subscription-Userinfo`，严格解析 upload/download/total 字节数和 expire Unix 秒数。仅完整上传+下载数据可计算已用量；总量与已用量均已知时计算剩余。缺失、异常、重复字段不冒充 0，total=0 / expire=0 分别明确标为“上游标记不限量 / 不过期”。数据显示供应商更新时间与检测失败状态；它是采购账户总量，与企业网关员工用量独立。上游或转换服务未提供该响应头时显示“未提供”，不从节点名称猜测。
+
+详情中的“检测流量 / 到期信息”调用 `POST /api/resources/:id/info/refresh`，只更新供应商信息，不改节点、资源池或已发布快照；失败保留上次数据并标明过期风险。正常的“刷新订阅”同时刷新节点和信息，沿用 HTTPS、公网地址检查、DNS 固定、重定向重新校验和 2 MiB 响应上限。
+
+参考供应商实现：[Subscription Service response headers](https://github.com/alireza0/s-ui/wiki/Subscription-Service#response-headers)。

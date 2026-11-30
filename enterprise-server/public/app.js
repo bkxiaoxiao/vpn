@@ -47,25 +47,18 @@ const navs = [
   ["resources", "globe", "订阅与节点"],
   ["pools", "layers", "资源池"],
   ["employees", "users", "员工与设备"],
-  ["usage", "history", "用量统计"],
-  ["gateways", "server", "计量网关"],
   ["releases", "shield", "配置发布"],
   ["audit", "history", "审计记录"],
   ["feishu", "link", "飞书集成"],
   ["settings", "settings", "工作空间设置"],
 ];
 let state = null,
-  usageData = null,
   me = null,
   page = location.hash.slice(1) || "overview",
   query = "",
   filter = "all",
   busy = false;
-let period = "month",
-  from = "",
-  to = "",
-  toastTimer,
-  returnFocus;
+let toastTimer, returnFocus;
 const $ = (s) => document.querySelector(s),
   fmtDate = (s) =>
     s
@@ -103,32 +96,7 @@ async function api(path, method = "GET", data) {
 }
 async function reload() {
   state = await api("/bootstrap");
-  usageData = await loadUsage();
   render();
-}
-function range() {
-  const end = new Date(),
-    china = new Date(end.getTime() + 8 * 3600000),
-    date = china.toISOString().slice(0, 10);
-  let begin;
-  if (period === "today") begin = date;
-  else if (period === "week")
-    begin = new Date(china.getTime() - 6 * 86400000).toISOString().slice(0, 10);
-  else begin = date.slice(0, 8) + "01";
-  return {
-    from:
-      period === "custom"
-        ? from + "T00:00:00+08:00"
-        : begin + "T00:00:00+08:00",
-    to:
-      period === "custom"
-        ? new Date(Date.parse(to + "T00:00:00+08:00") + 86400000).toISOString()
-        : end.toISOString(),
-  };
-}
-async function loadUsage() {
-  const r = range();
-  return api("/usage?" + new URLSearchParams(r));
 }
 const heading = (eyebrow, title, desc, actions = "") =>
   `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${desc}</p></div><div class="actions">${actions}</div></div>`;
@@ -176,7 +144,7 @@ function render() {
   $("#navigation").innerHTML = navs
     .map(
       ([id, ic, label]) =>
-        `<button data-nav="${id}" aria-label="${label}" title="${label}" class="${id === page ? "active " : ""}${id === "settings" ? "nav-section" : ""}" ${id === page ? 'aria-current="page"' : ""}>${icon(ic)}<span class="nav-text">${label}</span>${id === "usage" ? '<span class="count">NEW</span>' : ""}</button>`,
+        `<button data-nav="${id}" aria-label="${label}" title="${label}" class="${id === page ? "active " : ""}${id === "settings" ? "nav-section" : ""}" ${id === page ? 'aria-current="page"' : ""}>${icon(ic)}<span class="nav-text">${label}</span></button>`,
     )
     .join("");
   $("#main").innerHTML = {
@@ -184,8 +152,6 @@ function render() {
     resources,
     pools,
     employees,
-    usage,
-    gateways,
     releases,
     audit,
     feishu,
@@ -198,45 +164,39 @@ function toolbar(placeholder, extra = "") {
 function matches(...v) {
   return v.join(" ").toLowerCase().includes(query.toLowerCase());
 }
+function browserGatewayStatus() {
+  const g = state.browserGateway || {};
+  return badge(!g.configured ? "未配置" : g.enabled === false ? "已停用" : g.ready ? "已就绪" : "待连接", g.ready && g.enabled !== false ? "" : "warn");
+}
+function browserGatewayCard() {
+  const g = state.browserGateway || {};
+  return `<section class="panel form-panel" id="browser-gateway"><h2>浏览器代理网关</h2><p>Chrome 扩展通过独立 HTTPS 网关转发至员工已获授权的外购节点；不采集员工流量。</p><div class="detail-row"><span>网关状态</span>${browserGatewayStatus()}</div><div class="detail-row"><span>HTTPS 代理地址</span><b>${g.configured ? esc(g.host) + ":" + esc(g.port) : "尚未配置"}</b></div><div class="detail-row"><span>最近心跳</span><b>${fmtDate(g.lastSeen)}</b></div><div class="detail-row"><span>受信任扩展 ID</span><small>${esc(g.extensionId || "lkajbjlcaenibabpgelakmiobigccegk")}</small></div>${g.error ? `<p class="danger-text">${esc(g.error)}</p>` : ""}<p>控制后台继续运行于 Cloud Run；代理转发服务需在独立服务器部署，并配置可信 TLS 证书。</p><button type="button" class="btn" data-action="browser-gateway-config">${icon("settings")}配置浏览器网关</button>${g.configured ? '<button type="button" class="text-link" data-action="browser-gateway-rotate" style="margin-left:14px">轮换网关接入凭证</button>' : ''}</section>`;
+}
+async function saveBrowserGateway(body) {
+  const result = await api("/browser-gateway/config", "POST", body);
+  close();
+  await reload();
+  if (result.token) secretResult("浏览器网关接入凭证", { controlURL: location.origin, token: result.token });
+  else notify("浏览器网关配置已保存；请确认转发服务与证书已部署。");
+}
+function configureBrowserGateway() {
+  const g = state.browserGateway || {};
+  modal("配置浏览器代理网关", "网关负责 Chrome 代理转发；Cloud Run 控制服务继续管理飞书身份和资源授权。",
+    `${field("HTTPS 代理域名", "host", g.host || "")}${field("HTTPS 代理端口", "port", g.port || 443, "number")}${select("浏览器网关接入", "enabled", [["true", "启用"], ["false", "停用"]], String(g.enabled !== false))}<p class="form-hint">域名需指向独立代理服务器，并配置受 Chrome 信任的 TLS 证书。此处保存配置不会创建云服务器或修改现有桌面客户端连接方式。</p>`,
+    "保存网关配置", (d) => saveBrowserGateway({ host: d.get("host"), port: Number(d.get("port")), enabled: d.get("enabled") === "true" }));
+}
 function overview() {
   const devices = state.employees.flatMap((e) => e.devices),
     active = state.employees.filter((e) => e.enabled),
-    total =
-      sum(usageData.employees, "uploadBytes") +
-      sum(usageData.employees, "downloadBytes"),
     last = state.releases[0],
-    applied = devices.filter(
-      (d) =>
-        !d.revokedAt &&
-        d.ackStage === "applied" &&
-        d.ackRevision === last?.revision,
-    ).length;
-  return (
-    heading(
-      "WORKSPACE OVERVIEW",
-      "每一次连接，尽在掌握",
-      "你的网络资源、团队权限和实际计量，在一个工作空间管理。",
-      button("刷新数据", "refresh", "refresh") +
-        button("导入资源", "import", "plus", true),
-    ) +
-    `<section class="stats">${stat("资源总数", state.resources.length, "个", "globe", sum(state.resources, "nodeCount") + " 个已解析节点")}${stat("已授权员工", active.length, "人", "users", devices.filter((d) => !d.revokedAt).length + " 台有效设备")}${stat("区间计量流量", bytes(total), "", "history", usageData.employees.filter((e) => e.metered).length + " 位员工有网关采样")}${stat("当前版本已生效", applied, "台", "shield", last ? "版本 v" + last.revision : "尚未发布配置")}</section><section class="middle-grid"><article class="panel">${ph("员工用量排行", "按当前统计区间的上传 + 下载汇总", link("查看用量", "usage"))}${usageRanking(
-      usageData.employees
-        .filter((e) => e.metered)
-        .sort(
-          (a, b) =>
-            b.uploadBytes + b.downloadBytes - (a.uploadBytes + a.downloadBytes),
-        )
-        .slice(0, 5),
-    )}</article><article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置 · 待真实联调" : "未配置", "neutral")}</div><div class="health-item"><span>计量网关</span><b>${state.gateways.length} 台</b></div><div class="health-item"><span>配置分发模式</span><b>${state.settings.deliveryMode === "gateway" ? "企业计量网关" : "外购节点直连"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>需配置外部调度</b></div></div><div class="inline-note">${state.settings.deliveryMode === "direct" ? "直连外购节点的流量无法在此计量。" : "仅统计实际经过网关的认证账号流量。"}</div></article></section><section class="bottom-grid"><article class="panel table-panel">${ph("订阅资源", "服务端解析与加密存储", link("查看全部", "resources"))}${resourcesTable(state.resources.slice(0, 4))}</article><article class="panel">${ph("最近活动", "可追溯的资源、授权和配置变更")}<div class="timeline">${
-      state.logs
-        .slice(0, 4)
-        .map(
-          (l) =>
-            `<div class="event"><b>${esc(l.action)}</b><p>${esc(l.target)}</p><small>${fmtDate(l.time)}</small></div>`,
-        )
-        .join("") || '<p class="muted">尚无操作记录</p>'
-    }</div></article></section>`
-  );
+    applied = devices.filter((d) => !d.revokedAt && d.ackStage === "applied" && d.ackRevision === last?.revision).length;
+  return heading("WORKSPACE OVERVIEW", "每一次连接，尽在掌握",
+    "统一管理采购订阅、资源池和团队访问权限。",
+    button("刷新数据", "refresh", "refresh") + button("导入资源", "import", "plus", true)) +
+    `<section class="stats">${stat("资源总数", state.resources.length, "个", "globe", sum(state.resources, "nodeCount") + " 个已解析节点")}${stat("已授权员工", active.length, "人", "users", devices.filter((d) => !d.revokedAt).length + " 台有效设备")}${stat("资源池", state.pools.length, "个", "layers", "按部门或员工分配已发布线路")}${stat("当前版本已生效", applied, "台", "shield", last ? "版本 v" + last.revision : "尚未发布配置")}</section>
+    <section class="middle-grid"><article class="panel">${ph("资源分配", "员工与客户端沿用当前授权资源池", link("管理资源池", "pools"))}${table(["资源池", "节点", "已授权员工"], state.pools.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.count)}</td><td>${esc(p.members)} 人</td></tr>`))}</article>
+    <article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="health-item"><span>浏览器代理网关</span>${browserGatewayStatus()}</div><div class="health-item"><span>最新发布版本</span><b>${last ? "v" + last.revision : "尚未发布"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>需配置外部调度</b></div></div><div class="inline-note">供应商提供的剩余流量与到期信息可在“订阅与节点”中查看。</div></article></section>
+    <section class="bottom-grid"><article class="panel table-panel">${ph("订阅资源", "服务端解析与加密存储", link("查看全部", "resources"))}${resourcesTable(state.resources.slice(0, 4))}</article><article class="panel">${ph("最近活动", "可追溯的资源、授权和配置变更")}<div class="timeline">${state.logs.slice(0, 4).map((l) => `<div class="event"><b>${esc(l.action)}</b><p>${esc(l.target)}</p><small>${fmtDate(l.time)}</small></div>`).join("") || '<p class="muted">尚无操作记录</p>'}</div></article></section>`;
 }
 function resourcesTable(rows) {
   return table(
@@ -254,6 +214,7 @@ function resources() {
       "订阅与节点",
       "集中管理外购资源；节点解析后，需加入资源池并发布配置。",
       button("刷新订阅", "sync", "refresh") +
+        button("回收站", "resource-trash", "history") +
         button("导入资源", "import", "plus", true),
     ) +
     `<section class="panel">${toolbar("搜索资源或供应商")}<div id="results">${resourcesTable(state.resources.filter((r) => matches(r.name, r.vendor)))}</div></section><div style="height:20px"></div>${note("上游地址和节点密钥加密保存于服务端。已解析表示格式可用，不代表已完成节点连通测试。")}`
@@ -272,12 +233,11 @@ function pools() {
 }
 function employeeTable() {
   return table(
-    ["员工 / 飞书身份", "部门", "资源池", "设备", "区间用量", "授权状态", ""],
+    ["员工 / 飞书身份", "部门", "资源池", "设备", "授权状态", ""],
     state.employees
       .filter((e) => matches(e.name, e.dept, e.openId))
       .map((e) => {
-        const u = usageData.employees.find((x) => x.employeeId === e.id);
-        return `<tr><td><div class="employee"><span class="avatar">${esc(e.name.slice(0, 1))}</span><span><strong>${esc(e.name)}</strong><small>${esc(e.openId)}</small></span></div></td><td>${esc(e.dept)}</td><td>${e.poolIds.map((id) => esc(state.pools.find((p) => p.id === id)?.name || "已删除")).join("、") || "尚未分配"}</td><td>${e.devices.filter((d) => !d.revokedAt).length} 台</td><td>${u?.metered ? bytes(u.uploadBytes + u.downloadBytes) : '<span class="muted">暂无计量采样</span>'}</td><td>${badge(e.enabled ? "已授权" : e.directoryState === "active" ? "待授权" : "已停用")}</td><td><button class="text-link" data-employee="${e.id}">管理</button></td></tr>`;
+        return `<tr><td><div class="employee"><span class="avatar">${esc(e.name.slice(0, 1))}</span><span><strong>${esc(e.name)}</strong><small>${esc(e.openId)}</small></span></div></td><td>${esc(e.dept)}</td><td>${e.poolIds.map((id) => esc(state.pools.find((p) => p.id === id)?.name || "已删除")).join("、") || "尚未分配"}</td><td>${e.devices.filter((d) => !d.revokedAt).length} 台</td><td>${badge(e.enabled ? "已授权" : e.directoryState === "active" ? "待授权" : "已停用")}</td><td><button class="text-link" data-employee="${e.id}">管理</button></td></tr>`;
       }),
   );
 }
@@ -291,83 +251,7 @@ function employees() {
         button("同步飞书员工", "feishu-sync", "refresh") +
         button("添加员工", "new-employee", "plus", true),
     ) +
-    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。网关凭证会在采集器下次应用配置时移除；外购共享凭证需要供应商另外轮换。")}`
-  );
-}
-function usageRanking(rows) {
-  const max = Math.max(1, ...rows.map((r) => r.uploadBytes + r.downloadBytes));
-  return rows.length
-    ? `<div class="ranking">${rows.map((r, i) => `<button class="rank-row" data-usage="${r.employeeId}"><span class="rank-number">${i + 1}</span><span class="avatar">${esc(r.name.slice(0, 1))}</span><span class="rank-label"><b>${esc(r.name)}</b><small>${esc(r.dept)}</small><span class="track"><i style="width:${(100 * (r.uploadBytes + r.downloadBytes)) / max}%"></i></span></span><strong>${bytes(r.uploadBytes + r.downloadBytes)}</strong></button>`).join("")}</div>`
-    : empty(
-        "暂无网关采样。接入计量网关后展示实际用量。",
-        "new-gateway",
-        "接入计量网关",
-      );
-}
-function usageTable() {
-  return table(
-    ["员工", "部门", "上传", "下载", "合计", "数据覆盖", "最后采样", ""],
-    usageData.employees
-      .filter((e) => matches(e.name, e.dept))
-      .sort(
-        (a, b) =>
-          b.uploadBytes + b.downloadBytes - (a.uploadBytes + a.downloadBytes),
-      )
-      .map(
-        (e) =>
-          `<tr><td><strong>${esc(e.name)}</strong>${!e.enabled ? " " + badge("已停用", "neutral") : ""}</td><td>${esc(e.dept)}</td><td>${e.metered ? bytes(e.uploadBytes) : "—"}</td><td>${e.metered ? bytes(e.downloadBytes) : "—"}</td><td><strong>${e.metered ? bytes(e.uploadBytes + e.downloadBytes) : "—"}</strong></td><td>${badge(e.metered ? (e.unmeteredDevices ? "部分设备有采样" : "有网关采样") : "暂无采样", e.metered ? "" : "neutral")}</td><td>${fmtDate(e.lastReport)}</td><td><button class="text-link" data-usage="${e.employeeId}">设备明细</button></td></tr>`,
-      ),
-  );
-}
-function usage() {
-  const u = usageData.employees,
-    totalUp = sum(u, "uploadBytes"),
-    totalDown = sum(u, "downloadBytes");
-  return (
-    heading(
-      "EMPLOYEE TRAFFIC",
-      "用量统计",
-      "实际经过企业网关的账号流量 · 上传 + 下载 · 日期按北京时间选择。",
-      button("导出 CSV", "usage-export", "download") +
-        button("刷新用量", "refresh", "refresh", true),
-    ) +
-    `<div class="period-bar"><div class="segmented">${[
-      ["today", "今天"],
-      ["week", "近 7 天"],
-      ["month", "本月"],
-      ["custom", "自定义"],
-    ]
-      .map(
-        ([id, n]) =>
-          `<button data-period="${id}" class="${period === id ? "selected" : ""}">${n}</button>`,
-      )
-      .join(
-        "",
-      )}</div>${period === "custom" ? `<label>开始 <input type="date" id="from-date" value="${esc(from)}"></label><label>结束 <input type="date" id="to-date" value="${esc(to)}"></label><button class="btn" data-action="date-apply">应用</button>` : ""}<span>${fmtDate(usageData.from)} — ${fmtDate(usageData.to)}</span></div><section class="stats">${stat("已记录总流量", bytes(totalUp + totalDown), "", "history", "统计已接收的网关采样")}${stat("上传流量", bytes(totalUp), "", "external", "员工 → 网关")}${stat("下载流量", bytes(totalDown), "", "download", "网关 → 员工")}${stat("有采样员工", u.filter((e) => e.metered).length, "人", "users", "共 " + u.length + " 位员工")}</section>${note("“暂无采样”不代表用量为零。直连外购节点、绕过网关或采集器离线的流量不在统计内；计量口径为代理账号字节，不等于供应商账单或整台设备的全部流量。")}<section class="panel">${toolbar("搜索员工或部门")}<div id="results">${usageTable()}</div><div class="table-foot"><span>按采样窗口结束时间归属统计区间；窗口最多 1 小时。</span><span>IEC 单位 · 1 GiB = 1024³ B</span></div></section><div class="section-title"><h2>计量网关状态</h2>${link("管理网关", "gateways")}</div>${gatewayTable()}`
-  );
-}
-function gatewayTable() {
-  return `<section class="panel">${table(
-    ["网关", "接入地址", "配置应用", "最近心跳"],
-    state.gateways.map(
-      (g) =>
-        `<tr><td><strong>${esc(g.name)}</strong></td><td>${esc(g.host)}:${g.port}</td><td>${badge(g.appliedDigest ? (g.appliedDigest === g.desiredDigest ? "已应用" : "待应用新配置") : "尚未应用配置")}</td><td>${fmtDate(g.lastSeen)} ${g.lastSeen && Date.now() - Date.parse(g.lastSeen) > 180000 ? badge("已过期") : ""}</td></tr>`,
-    ),
-  )}</section>`;
-}
-function gateways() {
-  return (
-    heading(
-      "METERING GATEWAYS",
-      "计量网关",
-      "独立网关使用设备专属账号，转发至外购节点并上报用量。",
-      button("注册网关", "new-gateway", "plus", true),
-    ) +
-    note(
-      "网关与 Cloud Run 控制服务分别部署。需要自有 Linux 主机、域名和 TLS 证书。注册后将得到一次性显示的网关密钥，用于配置采集器。",
-    ) +
-    gatewayTable() +
-    `<div class="section-title"><h2>设备到计量的连接路径</h2></div><section class="panel architecture"><span>员工客户端<small>设备专属凭证</small></span>${icon("arrow")}<span>企业网关<small>认证 · 转发 · 计量</small></span>${icon("arrow")}<span>外购节点<small>已有订阅资源</small></span></section>`
+    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。采购节点凭证保存在服务端；Chrome 扩展通过浏览器代理网关使用已授权线路。")}`
   );
 }
 function releases() {
@@ -411,47 +295,12 @@ function audit() {
 }
 function settings() {
   const s = state.settings;
-  return (
-    heading(
-      "WORKSPACE SETTINGS",
-      "工作空间设置",
-      "管理组织与同步策略。",
-      button("保存设置", "save-settings", "check", true),
-    ) +
-    `<form id="settings-form"><div class="form-grid"><section class="panel form-panel"><h2>组织设置</h2><p>当前工作空间统一管理员工与资源。</p>${field("工作空间名称", "workspace", s.workspace)}${select(
-      "每人设备上限",
-      "limit",
-      [1, 2, 3, 5, 10].map((n) => [n, n + " 台"]),
-      s.limit,
-    )}${select(
-      "订阅刷新间隔",
-      "interval",
-      [
-        [15, "15 分钟"],
-        [30, "30 分钟"],
-        [60, "1 小时"],
-        [360, "6 小时"],
-      ],
-      s.interval,
-    )}<p>外部定时任务调用刷新接口时，服务端按此间隔判断哪些订阅需要更新。</p></section><section class="panel form-panel"><h2>配置与计量模式</h2><p>切换网关模式前，先注册网关并为设备绑定网关。</p>${select(
-      "配置分发模式",
-      "deliveryMode",
-      [
-        ["direct", "外购节点直连（无法在此计量）"],
-        ["gateway", "企业网关转发（网关侧计量）"],
-      ],
-      s.deliveryMode,
-    )}${select(
-      "客户端配置有效期",
-      "grace",
-      [
-        [1, "1 小时"],
-        [4, "4 小时"],
-        [24, "24 小时"],
-      ],
-      s.grace,
-    )}<p>客户端须执行过期策略。当前未修改 Karing 客户端，服务端到期时间不会自动限制外购共享节点。</p></section><section class="panel form-panel"><h2>飞书身份与组织同步</h2><p>在飞书集成中配置应用、检查权限并同步员工。</p><div class="detail-row"><span>应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="detail-row"><span>最近同步</span><b>${fmtDate(state.feishu?.lastSync?.at)}</b></div><button type="button" class="btn" data-action="feishu-config" style="margin-top:18px">${icon("settings")}配置飞书集成</button><p>同步不会自动授权新员工。明确离职、冻结或不再可见的已同步员工会被停用。</p></section><section class="panel form-panel"><h2>服务部署</h2><p>${state.environment.deployed ? "当前服务运行于 Google Cloud Run。" : "Cloud Run 部署文件已提供，尚未执行云端部署。"}</p><div class="detail-row"><span>当前数据库</span><b>${state.environment.database}</b></div><div class="detail-row"><span>当前环境</span><b>${state.environment.local ? "本机开发" : "服务端环境"}</b></div><div class="detail-row"><span>Cloud Run 持久化</span><b>外部 PostgreSQL</b></div><p>流量网关和计量采集器独立运行，控制服务不承载员工代理流量。</p></section></div></form>`
-  );
+  return heading("WORKSPACE SETTINGS", "工作空间设置", "管理组织、同步策略和浏览器代理接入。", button("保存设置", "save-settings", "check", true)) +
+    `<form id="settings-form"><div class="form-grid"><section class="panel form-panel"><h2>组织设置</h2><p>当前工作空间统一管理员工与资源。</p>${field("工作空间名称", "workspace", s.workspace)}${select("每人设备上限", "limit", [1, 2, 3, 5, 10].map((n) => [n, n + " 台"]), s.limit)}${select("订阅刷新间隔", "interval", [[15, "15 分钟"], [30, "30 分钟"], [60, "1 小时"], [360, "6 小时"]], s.interval)}<p>外部定时任务调用刷新接口时，服务端按此间隔判断哪些订阅需要更新。</p></section>
+    <section class="panel form-panel"><h2>客户端授权策略</h2><p>现有桌面客户端沿用当前连接方式，Chrome 扩展单独通过浏览器网关接入。</p>${select("客户端配置有效期", "grace", [[1, "1 小时"], [4, "4 小时"], [24, "24 小时"]], s.grace)}<p>客户端运行期间定期在线校验和续期。员工停用、设备撤销或主动退出后停止使用。</p></section>
+    <section class="panel form-panel"><h2>飞书身份与组织同步</h2><p>在飞书集成中配置应用、检查权限并同步员工。</p><div class="detail-row"><span>应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="detail-row"><span>最近同步</span><b>${fmtDate(state.feishu?.lastSync?.at)}</b></div><button type="button" class="btn" data-action="feishu-config" style="margin-top:18px">${icon("settings")}配置飞书集成</button><p>同步不会自动授权新员工。明确离职、冻结或不再可见的已同步员工会被停用。</p></section>
+    ${browserGatewayCard()}
+    <section class="panel form-panel"><h2>服务部署</h2><p>${state.environment.deployed ? "当前服务运行于 Google Cloud Run。" : "Cloud Run 部署文件已提供，尚未执行云端部署。"}</p><div class="detail-row"><span>当前数据库</span><b>${esc(state.environment.database)}</b></div><div class="detail-row"><span>当前环境</span><b>${state.environment.local ? "本机开发" : "服务端环境"}</b></div><div class="detail-row"><span>Cloud Run 持久化</span><b>外部 PostgreSQL</b></div><p>控制服务管理身份和配置，浏览器网关独立承载 Chrome 代理流量。</p></section></div></form>`;
 }
 function modal(title, desc, body, label, submit) {
   returnFocus = document.activeElement;
@@ -543,7 +392,7 @@ function editEmployee(e) {
         ["false", "已停用"],
       ],
       String(e?.enabled ?? true),
-    )}${e ? `<div class="section-title"><h2>设备管理</h2><button type="button" class="text-link" data-new-device="${e.id}">注册设备 ${icon("plus")}</button></div>${e.devices.map((d) => `<div class="detail-row"><span>${esc(d.name)} · ${esc(d.platform)}<small style="display:block">${d.gatewayId ? "已绑定网关" : "直连 · 不计量"}</small></span>${d.revokedAt ? badge("已撤销", "neutral") : `<button type="button" class="text-link" data-revoke="${d.id}">撤销设备</button>`}</div>`).join("") || '<p class="muted">尚无设备</p>'}` : ""}`,
+    )}${e ? `<div class="section-title"><h2>设备管理</h2><button type="button" class="text-link" data-new-device="${e.id}">注册设备 ${icon("plus")}</button></div>${e.devices.map((d) => `<div class="detail-row"><span>${esc(d.name)} · ${esc(d.platform)}</span>${d.revokedAt ? badge("已撤销", "neutral") : `<button type="button" class="text-link" data-revoke="${d.id}">撤销设备</button>`}</div>`).join("") || '<p class="muted">尚无设备</p>'}` : ""}`,
     "保存授权",
     (d) =>
       done(
@@ -572,13 +421,13 @@ function secretResult(title, data) {
 function newDevice(employeeId) {
   modal(
     "注册员工设备",
-    "生成设备令牌供客户端接入。选择计量网关后才能获取网关计量。",
+    "手动注册设备用于接入管理，设备令牌不能代替飞书登录。员工客户端和 Chrome 扩展可在登录时自动注册。",
     `${field("设备名称", "name")}${select(
       "平台",
       "platform",
       ["Windows", "macOS", "Android", "iOS"].map((x) => [x, x]),
       "Windows",
-    )}${select("计量网关", "gatewayId", [["", "不绑定 · 外购节点直连"], ...state.gateways.map((g) => [g.id, g.name])], "")}`,
+    )}`,
     "注册设备",
     async (d) => {
       const r = await api(
@@ -609,37 +458,6 @@ function publish(rollbackId) {
         "配置版本已发布",
       ),
   );
-}
-function usageDetail(id) {
-  const e = usageData.employees.find((e) => e.employeeId === id);
-  modal(
-    "员工用量明细",
-    `${esc(e.name)} · ${esc(e.dept)} · 当前统计区间`,
-    `${table(
-      ["设备", "上传", "下载", "采集来源"],
-      e.devices.map(
-        (d) =>
-          `<tr><td><strong>${esc(d.name)}</strong><small style="display:block">${esc(d.platform)}${d.revokedAt ? " · 已撤销" : ""}</small></td><td>${d.metered ? bytes(d.uploadBytes) : "—"}</td><td>${d.metered ? bytes(d.downloadBytes) : "—"}</td><td>${d.gatewayId ? esc(state.gateways.find((g) => g.id === d.gatewayId)?.name || "网关") + (d.metered ? "" : " · 暂无采样") : "未接入计量"}</td></tr>`,
-      ),
-    )}<p class="muted" style="font-size:10px;line-height:1.8">最近采样：${fmtDate(e.lastReport)}<br>未收到采样的设备不应被视为零用量。</p>`,
-    null,
-  );
-}
-function downloadCSV(rows, name) {
-  const safe = (v) => {
-    let s = String(v ?? "");
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
-    return '"' + s.replace(/"/g, '""') + '"';
-  };
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob(["\ufeff" + rows.map((r) => r.map(safe).join(",")).join("\r\n")], {
-      type: "text/csv;charset=utf-8",
-    }),
-  );
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 const actions = {
   close,
@@ -696,71 +514,30 @@ const actions = {
   "new-pool": () => editPool(),
   "new-employee": () => editEmployee(),
   publish: () => publish(),
-  "new-gateway": () =>
-    modal(
-      "注册计量网关",
-      "填写自有网关域名和 HTTPS 代理端口。",
-      `${field("网关名称", "name")}${field("公网域名", "host")}${field("HTTPS 端口", "port", "8443", "number")}`,
-      "注册并生成密钥",
-      async (d) => {
-        const r = await api("/gateways", "POST", Object.fromEntries(d));
-        close();
-        await reload();
-        secretResult("网关已注册", r);
-      },
-    ),
+  "browser-gateway-config": configureBrowserGateway,
+  "browser-gateway-rotate": () => {
+    const g = state.browserGateway;
+    if (!g?.configured) return notify("请先配置浏览器代理网关");
+    modal("轮换网关接入凭证", "旧接入凭证将立即失效，需要在代理服务器更新。",
+      '<p class="guide-text">轮换可能中断浏览器扩展流量；请准备好更新远程网关配置。现有桌面客户端连接方式和员工资源池授权保持不变。新凭证仅显示一次。</p>',
+      "确认轮换凭证", () => saveBrowserGateway({ host: g.host, port: g.port, enabled: g.enabled !== false, rotateToken: true }));
+  },
   "save-settings": async () => {
     const d = Object.fromEntries(new FormData($("#settings-form")));
     for (const k of ["interval", "limit", "grace"]) d[k] = Number(d[k]);
+    d.deliveryMode = state.settings.deliveryMode;
     await api("/settings", "PUT", d);
     await reload();
     notify("设置已保存");
-  },
-  "usage-export": () =>
-    downloadCSV(
-      [
-        [
-          "员工ID",
-          "姓名",
-          "部门",
-          "上传字节",
-          "下载字节",
-          "合计字节",
-          "数据覆盖",
-          "最近采样",
-          "区间开始",
-          "区间结束",
-        ],
-        ...usageData.employees.map((e) => [
-          e.employeeId,
-          e.name,
-          e.dept,
-          e.metered ? e.uploadBytes : "",
-          e.metered ? e.downloadBytes : "",
-          e.metered ? e.uploadBytes + e.downloadBytes : "",
-          e.metered ? "网关采样" : "暂无采样",
-          e.lastReport,
-          usageData.from,
-          usageData.to,
-        ]),
-      ],
-      "relay-employee-usage.csv",
-    ),
-  "date-apply": async () => {
-    from = $("#from-date").value;
-    to = $("#to-date").value;
-    if (!from || !to) throw Error("请选择开始和结束日期");
-    usageData = await loadUsage();
-    render();
   },
   guide: () =>
     modal(
       "从资源到员工",
       "按以下步骤启用服务。",
-      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 注册设备；客户端使用设备令牌获取配置。<br>5. 如需员工计量，注册并部署独立网关、为设备绑定网关，再在设置中启用网关模式。</p>',
+      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. 使用 Chrome 扩展前，在工作空间设置中配置并部署浏览器代理网关。</p>',
       null,
     ),
-  notifications: () => notify("网关状态和待处理配置请查看计量网关页面。"),
+  notifications: () => { go("settings"); notify("浏览器代理网关状态可在工作空间设置中查看。"); },
   workspace: () => notify(state.settings.workspace),
   profile: () =>
     modal(
@@ -797,8 +574,8 @@ document.addEventListener("click", async (e) => {
     else if (el.dataset.revoke) {
       modal(
         "撤销设备",
-        "撤销设备令牌与网关访问授权。",
-        '<p class="guide-text">网关将在下次拉取并应用配置时移除此设备账号，届时会重启核心以断开既有连接。</p>',
+        "撤销该设备的企业访问授权。",
+        '<p class="guide-text">撤销后，该设备的企业会话失效，客户端在后续授权校验时停止使用。</p>',
         "确认撤销",
         () =>
           done(
@@ -809,18 +586,7 @@ document.addEventListener("click", async (e) => {
           ),
       );
     } else if (el.dataset.rollback) publish(el.dataset.rollback);
-    else if (el.dataset.usage) usageDetail(el.dataset.usage);
-    else if (el.dataset.period) {
-      period = el.dataset.period;
-      if (period === "custom") {
-        from = new Date().toISOString().slice(0, 10);
-        to = from;
-        render();
-      } else {
-        usageData = await loadUsage();
-        render();
-      }
-    } else if (el.dataset.resource) {
+    else if (el.dataset.resource) {
       const r = state.resources.find((r) => r.id === el.dataset.resource);
       modal(
         "资源详情",
@@ -843,7 +609,6 @@ document.addEventListener("input", (e) => {
           state.resources.filter((r) => matches(r.name, r.vendor)),
         ),
       employees: employeeTable,
-      usage: usageTable,
       audit: auditTable,
     }[page]?.() || "";
 });

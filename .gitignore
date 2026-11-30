@@ -24,3 +24,6 @@ mac-client/dist/
 *.mobileprovision
 *.dmg
 *.app/
+chrome-client/dist/
+browser-gateway/.env
+browser-gateway/certs/

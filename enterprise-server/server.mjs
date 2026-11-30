@@ -8,6 +8,7 @@ import { ControlService } from "./lib/service.mjs";
 import { Auth } from "./lib/auth.mjs";
 import { DesktopAuth } from "./lib/desktop-auth.mjs";
 import { FeishuDirectory } from "./lib/feishu-directory.mjs";
+import { BrowserControl, browserPaths, trustedExtension } from "./lib/browser-control.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 export async function createControlServer(config, options = {}) {
@@ -27,6 +28,7 @@ export async function createControlServer(config, options = {}) {
       directory.credentials(),
     );
   const desktop = new DesktopAuth(db, auth, service, config);
+  const browser = new BrowserControl(db, v, service, auth, config);
   await service.init();
   const server = http.createServer(async (req, res) => {
     res.setHeader("x-content-type-options", "nosniff");
@@ -41,6 +43,15 @@ export async function createControlServer(config, options = {}) {
       const url = new URL(req.url, "http://localhost"),
         p = url.pathname,
         m = req.method;
+      const browserPath = browserPaths.test(p), extensionOrigin = trustedExtension(req.headers.origin, config);
+      if (browserPath && req.headers.origin && !extensionOrigin && req.headers.origin !== new URL(config.base).origin) fail("未获允许的扩展来源", 403);
+      if (browserPath && extensionOrigin) {
+        res.setHeader("access-control-allow-origin", req.headers.origin);
+        res.setHeader("vary", "Origin");
+        res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+        res.setHeader("access-control-allow-headers", "Authorization, Content-Type");
+        if (m === "OPTIONS") { res.writeHead(204); res.end(); return; }
+      }
       if (m === "GET" && ["/health", "/healthz"].includes(p)) {
         await db.get("settings", "main");
         return json(res, 200, { ok: true });
@@ -97,15 +108,15 @@ export async function createControlServer(config, options = {}) {
       if (!["GET", "HEAD"].includes(m)) {
         if (
           req.headers.origin &&
-          req.headers.origin !== new URL(config.base).origin
+          req.headers.origin !== new URL(config.base).origin && !(browserPath && extensionOrigin)
         )
           fail("跨站请求已拒绝", 403);
-        if (req.headers["sec-fetch-site"] === "cross-site")
+        if (req.headers["sec-fetch-site"] === "cross-site" && !(browserPath && extensionOrigin))
           fail("跨站请求已拒绝", 403);
         if (
           !req.headers.origin &&
           !req.headers.authorization &&
-          !["/api/desktop/auth/start", "/api/desktop/auth/exchange"].includes(
+          !["/api/desktop/auth/start", "/api/desktop/auth/exchange", "/api/browser/auth/start", "/api/browser/auth/exchange"].includes(
             p,
           ) &&
           !(
@@ -118,9 +129,22 @@ export async function createControlServer(config, options = {}) {
           fail("缺少请求来源", 403);
       }
       if (m === "POST" && p === "/api/desktop/auth/start")
-        return json(res, 200, await desktop.start(await readJson(req)));
+        return json(res, 200, await desktop.start({ ...await readJson(req), clientType: "desktop" }));
       if (m === "POST" && p === "/api/desktop/auth/exchange")
         return json(res, 200, await desktop.exchange(await readJson(req)));
+      if (m === "POST" && p === "/api/browser/auth/start") {
+        const body = await readJson(req);
+        if (extensionOrigin && req.headers.origin !== "chrome-extension://" + body.extensionId) fail("扩展身份不匹配", 403);
+        return json(res, 200, await desktop.start({ ...body, clientType: "chrome" }));
+      }
+      if (m === "POST" && p === "/api/browser/auth/exchange")
+        return json(res, 200, await desktop.exchange(await readJson(req)));
+      if (["/api/browser-gateway/snapshot", "/api/browser-gateway/heartbeat"].includes(p)) {
+        await browser.gatewayAuth(req);
+        if (m === "GET" && p.endsWith("/snapshot")) return json(res, 200, await browser.snapshot());
+        if (m === "POST" && p.endsWith("/heartbeat")) return json(res, 200, await browser.heartbeat(await readJson(req)));
+        fail("接口不存在", 404);
+      }
       if (m === "POST" && p === "/api/auth/login") {
         const body = await readJson(req),
           result = await auth.login(body.password, req);
@@ -182,6 +206,16 @@ export async function createControlServer(config, options = {}) {
       }
       const session = await auth.session(req),
         actor = session.name || "管理员";
+      if (p.startsWith("/api/browser/")) {
+        browser.requireBrowser(session);
+        if (m === "GET" && p === "/api/browser/policy") return json(res, 200, await browser.policy(session));
+        if (m === "POST" && p === "/api/browser/session/renew") return json(res, 200, await browser.renew(session));
+        if (m === "POST" && p === "/api/browser/connect") return json(res, 200, await browser.connect(session, (await readJson(req)).routeId));
+        if (m === "POST" && p === "/api/browser/select") return json(res, 200, await browser.select(session, (await readJson(req)).routeId));
+        if (m === "POST" && p === "/api/browser/disconnect") return json(res, 200, await browser.disconnect(session));
+        if (m === "POST" && p === "/api/browser/logout") return json(res, 200, await browser.disconnect(session, true));
+        fail("接口不存在", 404);
+      }
       if (m === "GET" && p === "/api/me")
         return json(res, 200, {
           role: session.role,
@@ -200,6 +234,7 @@ export async function createControlServer(config, options = {}) {
         return json(res, 200, { ok: true });
       }
       if (p.startsWith("/api/client/")) {
+        if (session.clientType === "chrome") fail("浏览器会话只能使用扩展接口", 403);
         service.requireFeishu(session);
         if (m === "POST" && p === "/api/client/session/renew")
           return json(res, 200, await service.renewClientSession(session));
@@ -259,8 +294,11 @@ export async function createControlServer(config, options = {}) {
         const data = await service.bootstrap();
         data.feishu = await directory.status();
         data.environment.feishu = data.feishu.configured;
+        data.browserGateway = await browser.publicStatus();
         return json(res, 200, data);
       }
+      if (m === "POST" && p === "/api/browser-gateway/config")
+        return json(res, 200, await browser.save(await readJson(req), actor));
       if (m === "GET" && p === "/api/feishu/config")
         return json(res, 200, await directory.status());
       if (m === "PUT" && p === "/api/feishu/config")
@@ -385,7 +423,7 @@ export async function createControlServer(config, options = {}) {
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 15000;
-  return { server, db, service, auth, desktop, directory };
+  return { server, db, service, auth, desktop, directory, browser };
 }
 async function readJson(req) {
   if (!(req.headers["content-type"] || "").startsWith("application/json"))

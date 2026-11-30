@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay 企业连接</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<main>
+  <header class="topline"><div class="brand"><span class="brand-mark" aria-hidden="true">↗</span><span>relay</span></div><span class="edition">CHROME</span></header>
+  <section class="hero" aria-labelledby="headline">
+    <div class="eyebrow">WORKSPACE CONNECTION</div>
+    <div class="hero-heading"><h1 id="headline">以企业身份连接</h1><span id="status" class="badge">未登录</span></div>
+    <p id="subtitle">使用飞书身份，获取管理员分配的企业线路。</p>
+  </section>
+
+  <section class="card" id="loginCard">
+    <label for="serverAddress">企业服务地址</label>
+    <input id="serverAddress" type="url" autocomplete="off" spellcheck="false" placeholder="https://你的企业服务">
+    <p class="hint">飞书身份由企业服务验证，扩展不保存飞书密码。</p>
+    <button id="login" class="primary" type="button"><span aria-hidden="true">⌘</span> 通过飞书登录</button>
+  </section>
+
+  <section id="workspace" hidden>
+    <div class="identity-row"><span class="avatar" id="avatar" aria-hidden="true"></span><div><strong id="employeeName"></strong><small>已通过飞书认证</small></div><button id="logout" class="text-button" type="button">退出登录</button></div>
+    <section class="card resources" aria-labelledby="resourcesTitle">
+      <div class="section-heading"><h2 id="resourcesTitle">企业线路</h2><span id="revision" class="muted"></span></div>
+      <label for="pool">资源池</label><select id="pool"></select>
+      <label for="route">选择线路</label><select id="route"></select>
+      <p id="activeRoute" class="active-route" hidden></p>
+      <div id="gatewayState" class="gateway-state"><span class="dot" aria-hidden="true"></span><span id="gatewayLabel">等待配置</span></div>
+      <div id="excluded" class="notice" hidden><strong id="excludedTitle"></strong><details><summary>查看原因</summary><ul id="excludedList"></ul></details></div>
+      <div class="actions"><button id="sync" class="secondary" type="button">↻ 同步配置</button><button id="connect" class="primary" type="button">连接</button><button id="disconnect" class="primary" type="button" hidden>断开连接</button></div>
+    </section>
+  </section>
+
+  <div class="message-row"><span id="spinner" class="spinner" hidden aria-hidden="true"></span><p id="message" role="status" aria-live="polite">正在读取连接状态…</p></div>
+  <footer><span class="shield" aria-hidden="true">♧</span><p>仅当前 Chrome 配置文件的普通窗口使用企业代理。<br>关闭浏览器后需重新登录，无痕窗口不启用。</p></footer>
+</main>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

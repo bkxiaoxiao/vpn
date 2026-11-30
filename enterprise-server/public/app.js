@@ -170,19 +170,19 @@ function browserGatewayStatus() {
 }
 function browserGatewayCard() {
   const g = state.browserGateway || {};
-  return `<section class="panel form-panel" id="browser-gateway"><h2>浏览器代理网关</h2><p>Chrome 扩展通过独立 HTTPS 网关转发至员工已获授权的外购节点；不采集员工流量。</p><div class="detail-row"><span>网关状态</span>${browserGatewayStatus()}</div><div class="detail-row"><span>HTTPS 代理地址</span><b>${g.configured ? esc(g.host) + ":" + esc(g.port) : "尚未配置"}</b></div><div class="detail-row"><span>最近心跳</span><b>${fmtDate(g.lastSeen)}</b></div><div class="detail-row"><span>受信任扩展 ID</span><small>${esc(g.extensionId || "lkajbjlcaenibabpgelakmiobigccegk")}</small></div>${g.error ? `<p class="danger-text">${esc(g.error)}</p>` : ""}<p>控制后台继续运行于 Cloud Run；代理转发服务需在独立服务器部署，并配置可信 TLS 证书。</p><button type="button" class="btn" data-action="browser-gateway-config">${icon("settings")}配置浏览器网关</button>${g.configured ? '<button type="button" class="text-link" data-action="browser-gateway-rotate" style="margin-left:14px">轮换网关接入凭证</button>' : ''}</section>`;
+  return `<section class="panel form-panel" id="browser-gateway"><h2>浏览器代理网关</h2><p>Chrome 扩展通过独立 HTTPS 网关转发至员工已获授权的外购节点，每位员工独立选路。</p><div class="detail-row"><span>网关状态</span>${browserGatewayStatus()}</div><div class="detail-row"><span>HTTPS 代理地址</span><b>${g.configured ? esc(g.host) + ":" + esc(g.port) : "尚未配置"}</b></div><div class="detail-row"><span>最近心跳</span><b>${fmtDate(g.lastSeen)}</b></div><div class="detail-row"><span>受信任扩展 ID</span><small>${esc(g.extensionId || "lkajbjlcaenibabpgelakmiobigccegk")}</small></div>${g.error ? `<p class="danger-text">${esc(g.error)}</p>` : ""}<p>控制后台继续运行于 Cloud Run；代理转发服务需在独立服务器部署，并配置可信 TLS 证书。</p><button type="button" class="btn" data-action="browser-gateway-config">${icon("settings")}配置浏览器网关</button>${g.configured ? '<button type="button" class="text-link" data-action="browser-gateway-rotate" style="margin-left:14px">轮换网关接入凭证</button>' : ''}</section>`;
 }
 async function saveBrowserGateway(body) {
   const result = await api("/browser-gateway/config", "POST", body);
   close();
-  await reload();
   if (result.token) secretResult("浏览器网关接入凭证", { controlURL: location.origin, token: result.token });
   else notify("浏览器网关配置已保存；请确认转发服务与证书已部署。");
+  try { await reload(); } catch { notify("网关配置已保存，页面刷新失败；请保管当前显示的接入凭证后重试刷新。"); }
 }
 function configureBrowserGateway() {
   const g = state.browserGateway || {};
   modal("配置浏览器代理网关", "网关负责 Chrome 代理转发；Cloud Run 控制服务继续管理飞书身份和资源授权。",
-    `${field("HTTPS 代理域名", "host", g.host || "")}${field("HTTPS 代理端口", "port", g.port || 443, "number")}${select("浏览器网关接入", "enabled", [["true", "启用"], ["false", "停用"]], String(g.enabled !== false))}<p class="form-hint">域名需指向独立代理服务器，并配置受 Chrome 信任的 TLS 证书。此处保存配置不会创建云服务器或修改现有桌面客户端连接方式。</p>`,
+    `${field("HTTPS 代理域名", "host", g.host || "")}${field("HTTPS 代理端口", "port", g.port || 443, "number")}${select("浏览器网关接入", "enabled", [["true", "启用"], ["false", "停用"]], String(!g.configured || g.enabled !== false))}<p class="form-hint">域名需指向独立代理服务器，并配置受 Chrome 信任的 TLS 证书。此处保存配置不会创建云服务器或修改现有桌面客户端连接方式。</p>`,
     "保存网关配置", (d) => saveBrowserGateway({ host: d.get("host"), port: Number(d.get("port")), enabled: d.get("enabled") === "true" }));
 }
 function overview() {
@@ -251,7 +251,7 @@ function employees() {
         button("同步飞书员工", "feishu-sync", "refresh") +
         button("添加员工", "new-employee", "plus", true),
     ) +
-    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。采购节点凭证保存在服务端；Chrome 扩展通过浏览器代理网关使用已授权线路。")}`
+    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。Chrome 扩展通过浏览器代理网关使用已授权线路。")}`
   );
 }
 function releases() {

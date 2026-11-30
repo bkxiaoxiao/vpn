@@ -2,7 +2,11 @@
 
 客户端 0.1.4 新增已授权资源池下拉、按池手动测速（含未连接测速），自动延迟按当前池每小时更新。切换池只筛选线路，测速不改变当前连接。需配套升级控制服务以在配置中返回 `resourcePools`，旧客户端继续使用原有出站配置。
 
-企业订阅与节点统一管理、飞书身份授权、员工配置分发，以及独立网关的员工/设备流量计量。
+企业订阅与节点统一管理、飞书身份授权及员工配置分发。Chrome 扩展通过独立 HTTPS 浏览器网关使用采购节点，每位员工独立选路；现有 macOS / Windows 客户端保持原连接方式。
+
+新增 [Chrome 企业扩展](chrome-client/README.md) 和 [浏览器代理网关](browser-gateway/README.md)。新方案不依赖员工流量计量、V2Ray Stats 或计量采集器。管理后台移除了员工用量和旧计量网关入口，工作空间设置改为浏览器代理网关配置。供应商提供的订阅总流量与到期信息仍属于采购资源管理，不等同于员工实际用量。
+
+扩展测试包位于 `chrome-client/dist/Relay-Enterprise-0.1.0-Chrome.zip`（本机构建产物，不提交 Git）。真实使用需先升级控制服务、部署公网 HTTPS 网关并加载扩展；仅有 Cloud Run 管理后台不能承载当前标准代理转发组件。
 
 客户端 0.1.3 新增本机应用选择与“全部 / 仅所选 / 排除所选”系统代理分流，名单仅保存在本机；断开后修改、下次连接生效。不接管忽略系统代理的流量，无法识别进程的分流连接默认直连。Mac 按应用包路径、Windows 按可执行文件完整路径匹配，仍须先完成飞书登录并获取后台授权线路。
 
@@ -12,6 +16,9 @@
 | --- | --- |
 | [enterprise-server](enterprise-server/README.md) | 可运行的管理后台与控制 API、SQLite/PostgreSQL、Cloud Run 部署文件 |
 | [mac-client](mac-client/README.md) | SwiftUI 原生 macOS 客户端、严格飞书登录、sing-box 系统代理模式及 DMG 构建 |
+| [windows-client](windows-client/README.md) | WPF Windows 客户端，继续使用现有飞书授权与节点连接 |
+| [chrome-client](chrome-client/README.md) | 独立 Chrome MV3 扩展、飞书 PKCE、当前浏览器配置文件代理 |
+| [browser-gateway](browser-gateway/README.md) | HTTPS 转发、独立员工选路、租约鉴权，无员工用量采集依赖 |
 | [enterprise-admin](enterprise-admin/README.txt) | 最初的交互 UI 原型，使用演示数据 |
 | [gateway](gateway/README.md) / extension | 早期 Chrome 扩展与单用户远程网关 |
 | karing | 上游 Karing 源码参考，作为子模块固定在 `4faa4a0965097b637f900e5639512e5ed41ec3b8` |
@@ -39,9 +46,9 @@ sh mac-client/scripts/build.sh
 
 输出在 `mac-client/dist/`。客户端未登录时不能同步或连接，不包含默认订阅或真实节点。真实使用前需创建飞书自建应用、设置服务端凭证、配置员工权限并发布配置。当前版本为原生系统代理测试客户端，不是 Karing 的完整构建或全设备 TUN VPN。
 
-## 员工使用量
+## 采购订阅与浏览器转发
 
-通过独立企业网关按设备账号采集上传/下载字节，并在后台按员工、设备与日期汇总。直连外购节点没有可信的员工计量，界面会显示暂无采样。详见企业服务的网关部署说明。
+新浏览器方案不采集和展示员工用量排行。采购供应商提供的总量、剩余量、到期时间仅代表上游订阅账户；缺失时应显示暂无数据。浏览器网关仍承担 HTTPS 转发、节点协议适配、飞书设备租约验证和独立选路，不能随计量页面一起删除。原计量接口和历史账本暂留作旧版本兼容，不参与新浏览器流程，也不改变桌面客户端现有分发模式。
 
 ## 验证与部署状态
 

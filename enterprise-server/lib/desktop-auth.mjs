@@ -1,5 +1,6 @@
 import { id, hash, text, fail, equal } from "./security.mjs";
 import { createHash } from "node:crypto";
+import { extensionIds } from "./browser-control.mjs";
 
 export class DesktopAuth {
   constructor(db, auth, service, config) {
@@ -9,15 +10,18 @@ export class DesktopAuth {
     const challenge = text(body.challenge, "登录绑定参数", 43),
       installationId = text(body.installationId, "安装标识", 100),
       deviceName = text(body.deviceName, "设备名称", 100),
-      platform = body.platform ?? "macOS";
-    if (!["macOS", "Windows"].includes(platform)) fail("桌面设备平台无效");
+      browser = body.clientType === "chrome",
+      platform = browser ? "Chrome" : body.platform ?? "macOS";
+    if (!browser && !["macOS", "Windows"].includes(platform)) fail("桌面设备平台无效");
+    if (browser && !extensionIds(this.config).includes(body.extensionId)) fail("未获允许的浏览器扩展", 403);
     if (
       !/^[A-Za-z0-9_-]{43}$/.test(challenge) ||
       !/^[A-Za-z0-9-]{36}$/.test(installationId)
     )
       fail("桌面登录参数无效");
     const result = await this.auth.feishuStart({
-      desktop: { challenge, installationId, deviceName, platform },
+      desktop: { challenge, installationId, deviceName, platform,
+        ...(browser ? { clientType: "chrome", extensionId: body.extensionId } : {}) },
     });
     return {
       authorizationURL:
@@ -46,7 +50,9 @@ export class DesktopAuth {
       });
     });
     return (
-      "relay-enterprise://auth/callback?" +
+      (result.desktop.clientType === "chrome"
+        ? "https://" + result.desktop.extensionId + ".chromiumapp.org/auth/callback?"
+        : "relay-enterprise://auth/callback?") +
       new URLSearchParams({ ticket, transaction: result.transactionId })
     );
   }
@@ -84,6 +90,7 @@ export class DesktopAuth {
         providerRevision: grant.providerRevision,
         feishuAt: grant.authenticatedAt,
         installationId: grant.desktop.installationId,
+        clientType: grant.desktop.clientType || "desktop",
       },
     );
     return { ...device, name: grant.name, authentication: "feishu" };

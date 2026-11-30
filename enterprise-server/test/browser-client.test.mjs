@@ -1,0 +1,117 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { createControlServer } from "../server.mjs";
+import { CHROME_EXTENSION_ID } from "../lib/browser-control.mjs";
+const origin = "chrome-extension://" + CHROME_EXTENSION_ID;
+async function fixture(t) {
+  const config = { local: true, dbFile: ":memory:", dataKey: "7b".repeat(32), base: "http://127.0.0.1", feishuId: "app", feishuSecret: "test-only", tenant: "tenant" };
+  let openId = "ou_A";
+  const app = await createControlServer(config, { authFetch: async url => new Response(JSON.stringify(url.includes("/oauth/token") ? { access_token: "test-only" } : { code: 0, data: { open_id: openId, tenant_key: "tenant", name: openId } })) });
+  await new Promise(resolve => app.server.listen(0,"127.0.0.1",resolve));
+  config.base = "http://127.0.0.1:" + app.server.address().port;
+  t.after(async () => { app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); await app.db.close(); });
+  const request = (path, body, token, headers = {}) => fetch(config.base + path, { method: body ? "POST" : "GET", redirect: "manual", headers: { ...(body ? { "content-type":"application/json" } : {}), ...(token ? { authorization: "Bearer " + token } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+  const resource = await app.service.addResource({ name: "upstream", vendor: "test", content: JSON.stringify({ outbounds: [
+    { type: "http", tag: "A", server: "edge.example.com", server_port: 8080, password: "upstream-private" },
+    { type: "http", tag: "B", server: "other.example.com", server_port: 8080 },
+  ] }) }, "test");
+  const pool = await app.service.pool({ name: "test pool", sourceIds:[resource.id] }, null, "test");
+  const employees = [];
+  for (const name of ["A","B"]) employees.push(await app.service.employee({ name, openId: "ou_" + name, dept:"IT", enabled:true, poolIds:[pool.id] }, null,"test"));
+  await app.service.publish({ note:"test" },"test");
+  async function login(who = "A", installationId = randomUUID(), native = false) {
+    openId = "ou_" + who;
+    const verifier = randomBytes(32).toString("base64url"), challenge = createHash("sha256").update(verifier).digest("base64url");
+    const prefix = native ? "/api/desktop/auth" : "/api/browser/auth";
+    const start = await request(prefix + "/start", { challenge, installationId, deviceName:"test", ...(native ? { platform:"macOS" } : { extensionId:CHROME_EXTENSION_ID }) }, null, native ? {} : { origin });
+    assert.equal(start.status,200); const flow = await start.json();
+    const first = await request(new URL(flow.authorizationURL).pathname + new URL(flow.authorizationURL).search);
+    const state = new URL(first.headers.get("location")).searchParams.get("state"), cookie = first.headers.get("set-cookie").split(";")[0];
+    const redirect = await request("/auth/feishu/callback?" + new URLSearchParams({ state, code:"test-only" }), undefined, undefined, { cookie });
+    const callback = new URL(redirect.headers.get("location"));
+    assert.equal(callback.origin, native ? "null" : "https://" + CHROME_EXTENSION_ID + ".chromiumapp.org");
+    const response = await request(prefix + "/exchange", { ticket:callback.searchParams.get("ticket"), transactionId:flow.transactionId, verifier }, null, native ? {} : { origin });
+    assert.equal(response.status,200); return response.json();
+  }
+  async function readyGateway() {
+    const result = await app.browser.save({ host:"proxy.example.com", port:443, enabled:true },"test");
+    await ack(); return result;
+  }
+  async function ack() { const s = await app.browser.snapshot(); await app.browser.heartbeat({ ready:true,digest:s.digest,appliedLeases:s.clients.map(c=>({id:c.id,version:c.version})) }); return s; }
+  return { ...app, config, request, login, readyGateway, ack, employees, pool };
+}
+test("Chrome OAuth uses fixed allowlisted callback, PKCE and browser-only device sessions", async t => {
+  const a = await fixture(t), login = await a.login();
+  const d = await a.db.get("devices",login.deviceId); assert.equal(d.platform,"Chrome"); assert.equal(d.clientType,"chrome");
+  const policy = await a.request("/api/browser/policy",undefined,login.token,{origin}); assert.equal(policy.status,200);
+  const text = await policy.text(); assert.ok(!text.includes("upstream-private") && !text.includes('"outbound"') && !text.includes('"password"'));
+  assert.equal((await a.request("/api/client/policy",undefined,login.token)).status,403);
+  const native = await a.login("B",randomUUID(),true);
+  assert.equal((await a.request("/api/client/policy",undefined,native.token)).status,200);
+  assert.equal((await a.request("/api/browser/policy",undefined,native.token)).status,403);
+  assert.equal((await a.request("/api/browser/session/renew",{})).status,401);
+});
+test("Chrome CORS is explicit per extension/API and cannot open administrator or legacy client endpoints", async t => {
+  const a = await fixture(t);
+  const options = await fetch(a.config.base + "/api/browser/auth/start",{method:"OPTIONS",headers:{origin,"access-control-request-headers":"authorization,content-type"}});
+  assert.equal(options.status,204); assert.equal(options.headers.get("access-control-allow-origin"),origin);
+  const bad = await fetch(a.config.base + "/api/browser/auth/start",{method:"OPTIONS",headers:{origin:"chrome-extension://" + "a".repeat(32)}});
+  assert.equal(bad.status,403); assert.equal(bad.headers.get("access-control-allow-origin"),null);
+  assert.equal((await a.request("/api/settings",{},null,{origin})).status,403);
+  assert.equal((await a.request("/api/browser-gateway/config",{},null,{origin})).status,403);
+  assert.equal((await a.request("/api/browser/auth/start",{challenge:"a".repeat(43),installationId:randomUUID(),deviceName:"test",extensionId:"a".repeat(32)},null,{origin})).status,403);
+});
+test("browser proxy leases are independent, acknowledged per selection and keep upstream secrets gateway-only", async t => {
+  const a = await fixture(t), gateway = await a.readyGateway(), one = await a.login(), two = await a.login("B");
+  const p = await (await a.request("/api/browser/policy",undefined,one.token)).json();
+  const first = await (await a.request("/api/browser/connect",{routeId:p.routes[0].id},one.token)).json();
+  const second = await (await a.request("/api/browser/connect",{routeId:p.routes[1].id},two.token)).json();
+  assert.equal(first.connection.ready,false); assert.notEqual(first.proxy.username,second.proxy.username);
+  const snapshot = await a.ack();
+  assert.equal(snapshot.clients.length,2); assert.equal(snapshot.nodes.length,2);
+  assert.equal(snapshot.clients.find(c=>c.id===first.connection.leaseId).passwordHash,createHash("sha256").update(first.proxy.password).digest("hex"));
+  assert.ok(!JSON.stringify(snapshot).includes(first.proxy.password));
+  assert.ok(JSON.stringify(snapshot).includes("upstream-private"));
+  const selected = await (await a.request("/api/browser/select",{routeId:p.routes[1].id},one.token)).json();
+  assert.equal(selected.connection.ready,false);
+  const after = await a.ack();
+  assert.deepEqual(after.clients.find(c=>c.id===second.connection.leaseId),snapshot.clients.find(c=>c.id===second.connection.leaseId));
+  assert.equal((await (await a.request("/api/browser/policy",undefined,one.token)).json()).connection.ready,true);
+  assert.equal((await a.request("/api/browser/connect",{routeId:"not-authorized"},one.token)).status,409);
+  assert.equal((await a.request("/api/browser-gateway/snapshot",undefined,one.token)).status,401);
+  assert.equal((await a.request("/api/browser-gateway/snapshot",undefined,gateway.token)).status,200);
+  await a.request("/api/browser/logout",{},one.token);
+  assert.equal((await a.browser.snapshot()).clients.length,1);
+  assert.equal((await a.request("/api/browser/session/renew",{},one.token)).status,401);
+});
+test("renewal extends only active leases; grant/device revocation and provider rotation remove gateway access", async t => {
+  const a = await fixture(t); await a.readyGateway(); const login = await a.login();
+  const p = await (await a.request("/api/browser/policy",undefined,login.token)).json();
+  await a.request("/api/browser/connect",{routeId:p.routes[0].id},login.token);
+  const lease = (await a.db.list("browserLeases"))[0];
+  await a.db.tx(t=>t.put("browserLeases",lease.id,{...lease,expires:Date.now()+1000}));
+  assert.equal((await a.request("/api/browser/session/renew",{},login.token)).status,200);
+  assert.ok((await a.db.get("browserLeases",lease.id)).expires > Date.now()+80000);
+  await a.service.employee({...a.employees[0],poolIds:[]},a.employees[0].id,"test");
+  assert.equal((await a.request("/api/browser/policy",undefined,login.token)).status,409);
+  assert.equal((await a.request("/api/browser/session/renew",{},login.token)).status,200);
+  assert.equal((await a.browser.snapshot()).clients.length,0);
+  assert.equal((await a.db.list("browserLeases")).length,0);
+  await a.service.revokeDevice(login.deviceId,"test");
+  assert.equal((await a.request("/api/browser/session/renew",{},login.token)).status,401);
+});
+test("gateway is required and rotation is isolated from native clients and all legacy records", async t => {
+  const a = await fixture(t), login = await a.login(), native = await a.login("B",randomUUID(),true);
+  const p = await (await a.request("/api/browser/policy",undefined,login.token)).json();
+  assert.equal((await a.request("/api/browser/connect",{routeId:p.routes[0].id},login.token)).status,503);
+  const first = await a.readyGateway();
+  const records = await a.db.list("releases"); const settings = await a.db.get("settings","main");
+  const next = await a.browser.save({host:"proxy.example.com",port:443,enabled:true,rotateToken:true},"test");
+  assert.notEqual(first.token,next.token);
+  assert.equal((await a.request("/api/browser-gateway/snapshot",undefined,first.token)).status,401);
+  assert.equal((await a.request("/api/client/policy",undefined,native.token)).status,200);
+  assert.deepEqual(await a.db.list("releases"),records); assert.deepEqual(await a.db.get("settings","main"),settings);
+  const bootstrap = await (await a.request("/api/bootstrap")).json();
+  assert.ok(!JSON.stringify(bootstrap).includes(next.token)); assert.ok(!JSON.stringify(bootstrap).includes('"tokenHash"'));
+});

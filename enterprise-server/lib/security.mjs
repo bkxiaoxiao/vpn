@@ -77,6 +77,7 @@ export function loadConfig(env = process.env) {
     tenant: env.FEISHU_TENANT_KEY,
     adminIds: (env.FEISHU_ADMIN_IDS || "").split(",").filter(Boolean),
     jobToken: env.JOB_TOKEN,
+    chromeExtensionIds: (env.CHROME_EXTENSION_IDS || "lkajbjlcaenibabpgelakmiobigccegk").split(",").map(v => v.trim()).filter(v => /^[a-p]{32}$/.test(v)),
   };
 }
 export function publicEmployee(e) {

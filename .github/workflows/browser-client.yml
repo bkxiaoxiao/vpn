@@ -1,0 +1,49 @@
+name: Browser client and gateway
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'chrome-client/**'
+      - 'browser-gateway/**'
+      - 'enterprise-server/**'
+      - '.github/workflows/browser-client.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install control dependencies
+        run: npm ci --prefix enterprise-server
+      - name: Extract pinned official core
+        run: |
+          docker pull ghcr.io/sagernet/sing-box:v1.13.21
+          container=$(docker create ghcr.io/sagernet/sing-box:v1.13.21)
+          docker cp "$container:/usr/local/bin/sing-box" "$RUNNER_TEMP/sing-box"
+          docker rm "$container"
+          chmod 755 "$RUNNER_TEMP/sing-box"
+          echo "SING_BOX_PATH=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
+      - name: Authentication, compatibility and browser scope tests
+        run: |
+          npm test --prefix enterprise-server
+          npm test --prefix chrome-client
+          npm run check --prefix chrome-client
+          npm test --prefix browser-gateway
+          npm run check --prefix browser-gateway
+      - name: Build gateway image and extension package
+        run: |
+          docker build -f browser-gateway/Dockerfile -t relay-browser-gateway:ci .
+          python3 chrome-client/scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Relay-Enterprise-0.1.0-Chrome
+          path: |
+            chrome-client/dist/*.zip
+            chrome-client/dist/SHA256SUMS.txt
+          retention-days: 30

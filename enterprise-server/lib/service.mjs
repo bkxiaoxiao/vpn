@@ -255,6 +255,7 @@ export class ControlService {
               (d) =>
                 d.employeeId === e.id &&
                 d.installationId === proof.installationId &&
+                (d.clientType || "desktop") === (proof.clientType || "desktop") &&
                 !d.revokedAt,
             )
           : null;
@@ -268,6 +269,7 @@ export class ControlService {
           deviceId: existing.id,
           role: "employee",
           authMethod: "feishu",
+          clientType: proof.clientType || "desktop",
           providerRevision: proof.providerRevision,
           feishuAt: proof.feishuAt,
           expires,
@@ -293,14 +295,16 @@ export class ControlService {
       if (gatewayId && !(await t.get("gateways", gatewayId)))
         fail("网关不存在");
       const platform = text(body.platform, "平台", 20);
-      if (!["Windows", "macOS", "Android", "iOS"].includes(platform))
+      if (!["Windows", "macOS", "Android", "iOS", "Chrome"].includes(platform))
         fail("平台无效");
+      if (platform === "Chrome" && (proof.authMethod !== "feishu" || proof.clientType !== "chrome")) fail("浏览器设备必须通过飞书扩展登录", 403);
       const d = {
         id: id(),
         credentialId: id(),
         employeeId: e.id,
         name: text(body.name, "设备名称", 100),
         platform,
+        clientType: proof.clientType || "desktop",
         gatewayId,
         installationId: proof.installationId || null,
         createdAt: now(),
@@ -316,6 +320,7 @@ export class ControlService {
         deviceId: d.id,
         role: "employee",
         authMethod: proof.authMethod || "admin-provisioned",
+        clientType: proof.clientType || "desktop",
         providerRevision: proof.providerRevision,
         feishuAt: proof.authMethod === "feishu" ? proof.feishuAt : null,
         expires: Date.now() + 8 * 3600_000,

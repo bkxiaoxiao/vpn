@@ -1,0 +1,32 @@
+services:
+  browser-gateway:
+    build:
+      context: ..
+      dockerfile: browser-gateway/Dockerfile
+    image: relay-browser-gateway:0.1.0
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LISTEN_PORT: "1443"
+      HEALTH_PORT: "8081"
+      TLS_CERT_FILE: /certs/fullchain.pem
+      TLS_KEY_FILE: /certs/privkey.pem
+      SING_BOX_PATH: /usr/local/bin/sing-box
+      CORE_TEMP_DIR: /tmp
+    ports:
+      - "${PUBLIC_PROXY_PORT:-443}:1443"
+    volumes:
+      - ${TLS_CERT_FILE}:/certs/fullchain.pem:ro
+      - ${TLS_KEY_FILE}:/certs/privkey.pem:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

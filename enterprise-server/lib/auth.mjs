@@ -23,6 +23,7 @@ export class Auth {
     if (
       this.config.local &&
       !req.url.startsWith("/api/client/") &&
+      !req.url.startsWith("/api/browser/") &&
       !req.headers.authorization &&
       !this.cookie(req) &&
       ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(

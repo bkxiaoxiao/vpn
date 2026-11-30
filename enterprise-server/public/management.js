@@ -170,6 +170,10 @@ document.addEventListener('click', async e => {
   } catch (error) { notify(error.message); } finally { el.disabled=false; }
 },true);
 editPool = function (p) {
+  clearPoolDrag();
+  const order = p?.resourceOrder || p?.nodeSelections?.map(s => s.resourceId) || p?.sourceIds || [];
+  const rank = new Map(order.map((id,i) => [id,i]));
+  const groups = [...state.resources].sort((a,b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
   const selected = new Set();
   for (const r of state.resources) for (const n of r.nodeDetails || []) {
     const includes = Array.isArray(p?.nodeSelections)
@@ -184,18 +188,84 @@ editPool = function (p) {
     <p class="form-hint">保存为明确的节点清单，订阅后续新增节点需要另行勾选。保存后发布新版本，客户端才会同步更新。</p>
     ${stale ? `<p class="form-hint">有 ${stale} 个已选节点被上游移除或更换；本次保存将移除失效选择。</p>` : ""}
     <label class="field"><span>搜索节点、服务器或订阅</span><input id="pool-node-search" type="search" placeholder="输入关键词筛选"></label>
-    <div class="node-picker">${state.resources.map((r) => `<section class="node-source"><div class="node-source-title"><b>${esc(r.name)} · ${esc(r.vendor)}</b><span><button type="button" class="text-link" data-source-select="${r.id}">全选可见</button> <button type="button" class="text-link" data-source-clear="${r.id}">清空可见</button></span></div>
-      ${(r.nodeDetails || []).map((n) => `<label class="node-choice" data-node-search="${esc([r.name, r.vendor, n.name, n.protocol, n.server, n.port].join(" ").toLowerCase())}"><input type="checkbox" name="nodeKeys" value="${r.id}:${n.id}" data-node-source="${r.id}" ${selected.has(r.id + ":" + n.id) ? "checked" : ""}><span><strong>${esc(n.name)}</strong><small>${esc(n.protocol)} · ${esc(n.server)}:${n.port}${n.compatibilityIssue ? ' · ' + esc(n.compatibilityIssue) : ''}</small></span></label>`).join("")}</section>`).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p>`,
+    <div class="pool-order-toolbar"><span>拖动分组标题调整线路顺序，也可用 ↑ ↓ 按钮。</span><span><button type="button" class="text-link" data-pool-fold="collapse">全部折叠</button><button type="button" class="text-link" data-pool-fold="expand">全部展开</button></span></div>
+    <div class="node-picker pool-sortable">${groups.map((r,i) => {
+      const selectedOrder = p?.nodeSelections?.find(s => s.resourceId === r.id)?.nodeIds || [];
+      const nodeRank = new Map(selectedOrder.map((id,i) => [id,i]));
+      const nodes = [...(r.nodeDetails || [])].sort((a,b) => (nodeRank.get(a.id) ?? Infinity) - (nodeRank.get(b.id) ?? Infinity));
+      return `<details class="node-source" data-pool-source="${r.id}"><summary class="node-source-title" draggable="true" data-pool-drag="${r.id}">
+      <button type="button" class="pool-drag-handle" data-pool-handle="${r.id}" aria-label="拖动 ${esc(r.name)} 订阅分组" title="拖动排序">⠿</button><span class="pool-group-name"><b><span data-pool-position>${i+1}</span>. ${esc(r.name)} · ${esc(r.vendor)}</b><small data-pool-count></small></span>
+      <span class="pool-group-actions"><button type="button" class="text-link" data-pool-move="up" data-pool-id="${r.id}" aria-label="上移 ${esc(r.name)} 分组">↑</button><button type="button" class="text-link" data-pool-move="down" data-pool-id="${r.id}" aria-label="下移 ${esc(r.name)} 分组">↓</button><button type="button" class="text-link" data-source-select="${r.id}">全选可见</button><button type="button" class="text-link" data-source-clear="${r.id}">清空可见</button></span></summary>
+      ${nodes.map((n) => `<label class="node-choice" data-node-search="${esc([r.name, r.vendor, n.name, n.protocol, n.server, n.port].join(" ").toLowerCase())}"><input type="checkbox" name="nodeKeys" value="${r.id}:${n.id}" data-node-source="${r.id}" ${selected.has(r.id + ":" + n.id) ? "checked" : ""}><span><strong>${esc(n.name)}</strong><small>${esc(n.protocol)} · ${esc(n.server)}:${n.port}${n.compatibilityIssue ? ' · ' + esc(n.compatibilityIssue) : ''}</small></span></label>`).join("")}</details>`;
+    }).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p><p class="form-hint" id="pool-order-status" role="status" aria-live="polite">当前顺序将在保存并发布后同步到客户端。</p>`,
     "保存资源池", (d) => {
-      const nodeSelections = state.resources.map((r) => ({ resourceId: r.id, nodeIds: d.getAll("nodeKeys").filter((key) => key.startsWith(r.id + ":")).map((key) => key.slice(r.id.length + 1)) })).filter((s) => s.nodeIds.length);
-      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), nodeSelections }, "资源池已保存；请发布新版本使节点选择生效");
+      const resourceOrder = poolGroups().map(group => group.dataset.poolSource);
+      const nodeSelections = resourceOrder.map(id => ({ resourceId:id, nodeIds:d.getAll("nodeKeys").filter(key => key.startsWith(id+":")).map(key => key.slice(id.length+1)) })).filter(s => s.nodeIds.length);
+      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), nodeSelections, resourceOrder }, "资源池顺序已保存；请发布新版本同步到客户端");
     });
   $("#overlay .modal").classList.add("wide-modal"); updateNodeCount();
 };
 function updateNodeCount() {
   const counter = $("#node-selection-count");
   if (counter) counter.textContent = "已选择 " + document.querySelectorAll('#modal-form [name="nodeKeys"]:checked').length + " 个节点";
+  poolGroups().forEach((group,i) => {
+    group.querySelector('[data-pool-position]').textContent=i+1;
+    const inputs=[...group.querySelectorAll('[name="nodeKeys"]')];
+    group.querySelector('[data-pool-count]').textContent=`已选 ${inputs.filter(input=>input.checked).length} / ${inputs.length} 条 · ${group.open ? '点击折叠' : '点击展开'}`;
+    group.querySelector('[data-pool-move="up"]').disabled=i===0;
+    group.querySelector('[data-pool-move="down"]').disabled=i===poolGroups().length-1;
+  });
 }
+function poolGroups() { return [...document.querySelectorAll('#modal-form [data-pool-source]')]; }
+let poolDrag = null;
+function clearPoolDrag() {
+  for (const group of poolGroups()) group.classList.remove('pool-dragging','pool-drop-before','pool-drop-after');
+  poolDrag = null;
+}
+function movePoolGroup(source,target,after) {
+  if (!source || !target || source===target || source.parentElement!==target.parentElement) return;
+  target.parentElement.insertBefore(source,after ? target.nextElementSibling : target); updateNodeCount();
+  const status=$('#pool-order-status'); if(status) status.textContent='分组顺序已调整；保存并发布后客户端按此顺序显示。';
+}
+function poolDropTarget(x,y) { return document.elementFromPoint(x,y)?.closest('#modal-form [data-pool-source]'); }
+function poolAutoScroll(y) {
+  const picker=$('#modal-form .pool-sortable'); if(!picker) return;
+  const rect=picker.getBoundingClientRect(); if(y<rect.top+35) picker.scrollTop-=14; else if(y>rect.bottom-35) picker.scrollTop+=14;
+}
+document.addEventListener('toggle',e=>{if(e.target.matches?.('[data-pool-source]'))updateNodeCount();},true);
+// Pointer handle supports mouse and touch; the title also supports native HTML drag.
+document.addEventListener('pointerdown',e=>{
+  const handle=e.target.closest('[data-pool-handle]'); if(!handle || e.button!==0) return;
+  e.preventDefault();clearPoolDrag();handle.focus();handle.setPointerCapture(e.pointerId);
+  poolDrag={source:handle.closest('[data-pool-source]'),handle,pointer:e.pointerId,startY:e.clientY,moved:false};
+});
+document.addEventListener('pointermove',e=>{
+  if(!poolDrag || poolDrag.pointer!==e.pointerId) return;
+  if(!poolDrag.moved && Math.abs(e.clientY-poolDrag.startY)<5) return;
+  poolDrag.moved=true;poolDrag.source.classList.add('pool-dragging');poolAutoScroll(e.clientY);
+  const target=poolDropTarget(e.clientX,e.clientY);
+  if(target && target!==poolDrag.source) {const rect=target.getBoundingClientRect();movePoolGroup(poolDrag.source,target,e.clientY>rect.top+rect.height/2);}
+});
+document.addEventListener('pointerup',e=>{if(poolDrag?.pointer===e.pointerId){if(poolDrag.handle.hasPointerCapture(e.pointerId))poolDrag.handle.releasePointerCapture(e.pointerId);clearPoolDrag();}});
+document.addEventListener('pointercancel',()=>clearPoolDrag());
+document.addEventListener('dragstart',e=>{
+  const title=e.target.closest('[data-pool-drag]');if(!title)return;
+  if(e.target.closest('button')){e.preventDefault();return;}
+  clearPoolDrag();poolDrag={source:title.closest('[data-pool-source]')};poolDrag.source.classList.add('pool-dragging');
+  e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',title.dataset.poolDrag);
+});
+document.addEventListener('dragover',e=>{
+  if(!poolDrag || poolDrag.pointer!==undefined)return;
+  const target=e.target.closest('[data-pool-source]');if(!target || !target.closest('.pool-sortable'))return;
+  e.preventDefault();e.dataTransfer.dropEffect='move';poolAutoScroll(e.clientY);
+  for(const group of poolGroups())group.classList.remove('pool-drop-before','pool-drop-after');
+  if(target!==poolDrag.source){const rect=target.getBoundingClientRect();target.classList.add(e.clientY>rect.top+rect.height/2?'pool-drop-after':'pool-drop-before');}
+});
+document.addEventListener('drop',e=>{
+  if(!poolDrag || poolDrag.pointer!==undefined)return;
+  const target=e.target.closest('[data-pool-source]');if(target?.closest('.pool-sortable')){e.preventDefault();const rect=target.getBoundingClientRect();movePoolGroup(poolDrag.source,target,e.clientY>rect.top+rect.height/2);}clearPoolDrag();
+});
+document.addEventListener('dragend',()=>clearPoolDrag());
 // Capture resource clicks before the original summary-only modal handler.
 document.addEventListener("click", (e) => {
   const el = e.target.closest("button");
@@ -204,7 +274,19 @@ document.addEventListener("click", (e) => {
     e.stopImmediatePropagation();
     const r = state.resources.find((r) => r.id === el.dataset.resource);
     resourceDetails(r);
+  } else if (el.dataset.poolFold) {
+    e.preventDefault();e.stopImmediatePropagation();
+    for (const group of poolGroups()) group.open=el.dataset.poolFold==='expand';
+    updateNodeCount();
+  } else if (el.dataset.poolMove) {
+    e.preventDefault();e.stopImmediatePropagation();
+    const groups=poolGroups().filter(group=>!group.hidden),index=groups.findIndex(group=>group.dataset.poolSource===el.dataset.poolId);
+    const target=groups[index+(el.dataset.poolMove==='up'?-1:1)];
+    if(target)movePoolGroup(groups[index],target,el.dataset.poolMove==='down');
+  } else if (el.dataset.poolHandle) {
+    e.preventDefault();e.stopImmediatePropagation();
   } else if (el.dataset.sourceSelect || el.dataset.sourceClear) {
+    e.preventDefault();e.stopImmediatePropagation();
     const id = el.dataset.sourceSelect || el.dataset.sourceClear;
     for (const input of document.querySelectorAll('[name="nodeKeys"]'))
       if (input.dataset.nodeSource === id && !input.closest(".node-choice").hidden) input.checked = !!el.dataset.sourceSelect;
@@ -230,6 +312,17 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "pool-node-search") {
     const term = e.target.value.trim().toLowerCase();
     for (const row of document.querySelectorAll(".node-choice")) row.hidden = !row.dataset.nodeSearch.includes(term);
+    for (const group of poolGroups()) {
+      if(term) {
+        if(group.dataset.searchOpen===undefined)group.dataset.searchOpen=group.open?'yes':'no';
+        group.hidden=![...group.querySelectorAll('.node-choice')].some(row=>!row.hidden);
+        if(!group.hidden)group.open=true;
+      } else {
+        group.hidden=false;
+        if(group.dataset.searchOpen!==undefined){group.open=group.dataset.searchOpen==='yes';delete group.dataset.searchOpen;}
+      }
+    }
+    updateNodeCount();
   } else if (e.target.id === "search") updateEmployeeSelection();
 });
 const originalSettings = settings;

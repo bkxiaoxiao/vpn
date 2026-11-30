@@ -1,6 +1,6 @@
 import { id, now, hash, text, fail, publicEmployee } from "./security.mjs";
 import { fetchSubscriptionDetails as fetchSubscription } from "./subscriptions.mjs";
-import { poolNodes, validateSelections } from "./resource-selection.mjs";
+import { poolNodes, validateSelections, validateResourceOrder } from "./resource-selection.mjs";
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
 import { ResourceManager, resourceView } from "./resource-management.mjs";
 
@@ -116,10 +116,14 @@ export class ControlService {
         fail("资源来源不存在");
       const nodeSelections = body.nodeSelections === undefined ? undefined
         : validateSelections(body.nodeSelections, resources, this.vault);
+      const resourceOrder = validateResourceOrder(body.resourceOrder === undefined ? (nodeSelections ? nodeSelections.map(s => s.resourceId) : sourceIds) : body.resourceOrder, resources);
+      const rank = new Map(resourceOrder.map((id,i) => [id,i]));
+      nodeSelections?.sort((a,b) => rank.get(a.resourceId) - rank.get(b.resourceId));
       const p = {
         id: poolId || id(),
         name: text(body.name, "资源池名称", 100),
         desc: String(body.desc || "").slice(0, 300),
+        resourceOrder,
         sourceIds: nodeSelections ? nodeSelections.map((s) => s.resourceId) : sourceIds,
         ...(nodeSelections ? { nodeSelections } : {}),
       };

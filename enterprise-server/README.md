@@ -251,3 +251,11 @@ sing-box 1.13 不支持 SOCKS+TLS 出站。资源与发布快照保留原始 TLS
 详情中的“检测流量 / 到期信息”调用 `POST /api/resources/:id/info/refresh`，只更新供应商信息，不改节点、资源池或已发布快照；失败保留上次数据并标明过期风险。正常的“刷新订阅”同时刷新节点和信息，沿用 HTTPS、公网地址检查、DNS 固定、重定向重新校验和 2 MiB 响应上限。
 
 参考供应商实现：[Subscription Service response headers](https://github.com/alireza0/s-ui/wiki/Subscription-Service#response-headers)。
+
+### 资源池订阅分组排序
+
+资源池编辑器按订阅分组，默认折叠，支持单组展开、全部展开/折叠、拖动标题或拖动手柄排序，以及上下移动按钮。分组显示已选节点数；搜索临时展开匹配组，清除搜索后恢复折叠状态。移动分组不会改变勾选，搜索隐藏或折叠的节点也会完整保存。
+
+`resourceOrder: [resourceId, ...]` 保存所有当前分组的顺序，包括未勾选组；`nodeSelections` 只保存勾选节点，按分组顺序排列。服务端验证排序中资源 ID 的有效性和唯一性，排序不能增加资源授权。节点按保存的 `nodeIds` 顺序发布，不会被上游刷新返回的节点顺序覆盖。旧资源池缺少排序字段时沿用 `nodeSelections` 或 `sourceIds` 顺序。
+
+保存只更新资源池草稿；发布后客户端的线路列表按订阅组顺序显示，回滚恢复对应版本的顺序。现有 macOS/Windows 客户端已按服务端线路数组展示，无需为排序单独升级。计量网关模式仍只显示网关入口，不将上游分组伪装成独立客户端线路。

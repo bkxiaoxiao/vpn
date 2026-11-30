@@ -95,6 +95,55 @@ test("subscription refresh cannot expand explicit pool selection; disappeared no
   assert.equal((await s.bootstrap()).pools[0].count, 0);
   await assert.rejects(db.tx((tx) => s.assignedNodes(tx, a.id)), { status: 403 });
 });
+test("ordered subscription groups and selected node IDs reach the published client list without granting unchecked groups", async t => {
+  const {s,db,r,p,a}=await setup(t);
+  const second=await s.addResource({name:"Europe",vendor:"Example",content:content(["Paris","Berlin"])},"test");
+  const unchecked=await s.addResource({name:"Unchecked",vendor:"Example",content:content(["PrivateOnly"])},"test");
+  const view=await s.bootstrap(), firstNodes=view.resources.find(x=>x.id===r.id).nodeDetails, secondNodes=view.resources.find(x=>x.id===second.id).nodeDetails;
+  const ordered=await s.pool({name:"Ordered",resourceOrder:[second.id,unchecked.id,r.id],nodeSelections:[
+    {resourceId:r.id,nodeIds:[firstNodes[1].id,firstNodes[0].id]},
+    {resourceId:second.id,nodeIds:[secondNodes[1].id,secondNodes[0].id]},
+  ]},p.id,"test");
+  assert.deepEqual(ordered.resourceOrder,[second.id,unchecked.id,r.id]);
+  assert.deepEqual(ordered.sourceIds,[second.id,r.id]);
+  assert.deepEqual(ordered.nodeSelections.map(x=>x.resourceId),[second.id,r.id]);
+  assert.equal((await s.bootstrap()).pools.find(x=>x.id===p.id).count,4);
+  await s.publish({note:"ordered groups"},"test");
+  const device=await s.createDevice(a.id,{name:"Mac",platform:"macOS"},"test");
+  const session={deviceId:device.deviceId,authMethod:"feishu",feishuAt:Date.now()};
+  const policy=await s.clientPolicy(session), names=policy.resourcePools[0].routes.map(tag=>tag.split(" · ")[0]);
+  assert.deepEqual(names,["Berlin","Paris","London","Tokyo"]);
+  const outbounds=policy.config.outbounds;
+  assert.deepEqual(outbounds.filter(o=>o.type!=="selector").map(o=>o.tag),policy.resourcePools[0].routes);
+  assert.equal(outbounds[0].default,policy.resourcePools[0].routes[0]);
+  assert.ok(!JSON.stringify(policy).includes("PrivateOnly"));
+  const original=await db.list("releases");
+  await s.pool({...ordered,resourceOrder:[r.id,second.id,unchecked.id]},p.id,"test");
+  assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes,policy.resourcePools[0].routes);
+  assert.deepEqual(await db.list("releases"),original);
+  // Upstream reordering changes neither selected membership nor saved node order.
+  s.fetcher=async()=>content(["NewYork","Tokyo","London"]);
+  await s.refreshResource(r.id,"test");
+  await s.publish({note:"new order"},"test");
+  assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes.map(tag=>tag.split(" · ")[0]),["London","Tokyo","Berlin","Paris"]);
+  await s.publish({note:"rollback order",rollbackId:original[0].id},"test");
+  assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes,policy.resourcePools[0].routes);
+});
+test("sorting validates group IDs atomically and legacy subscription order remains compatible", async t => {
+  const {s,db,r,p,a}=await setup(t);
+  const second=await s.addResource({name:"Second",vendor:"Example",content:content(["Paris"])},"test");
+  const before=await db.get("pools",p.id);
+  for(const resourceOrder of [[r.id,r.id],["foreign-resource"],null,"invalid"]) {
+    await assert.rejects(s.pool({...p,resourceOrder},p.id,"test"));
+    assert.deepEqual(await db.get("pools",p.id),before);
+  }
+  const legacy={id:p.id,name:p.name,desc:"legacy",sourceIds:[second.id,r.id]};
+  await db.tx(tx=>tx.put("pools",p.id,legacy));
+  await s.publish({note:"legacy order"},"test");
+  assert.deepEqual((await db.tx(tx=>s.assignedNodes(tx,a.id))).nodes.map(n=>n.name),["Paris","Tokyo","London","NewYork"]);
+  const empty=await s.pool({name:"Order without grants",resourceOrder:[second.id,r.id],nodeSelections:[]},null,"test");
+  assert.deepEqual(empty.sourceIds,[]);assert.deepEqual(empty.resourceOrder,[second.id,r.id]);
+});
 test("batch add is additive, deduplicates employees and pools, supports remove/replace without enabling users", async (t) => {
   const { s, db, a, b, p } = await setup(t);
   const second = await s.pool({ name: "第二资源池", nodeSelections: [] }, null, "test");

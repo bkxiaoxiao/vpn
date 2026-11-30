@@ -1,0 +1,12 @@
+# The repository root Dockerfile has a control-service-only context. This
+# Dockerfile-specific allowlist keeps the independent proxy image buildable
+# without uploading local settings, certificates, databases or client artifacts.
+**
+!browser-gateway/
+!browser-gateway/package.json
+!browser-gateway/server.mjs
+!browser-gateway/lib/
+!browser-gateway/lib/**
+!mac-client/
+!mac-client/Resources/
+!mac-client/Resources/sing-box-LICENSE.txt

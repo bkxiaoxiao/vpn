@@ -23,14 +23,14 @@ export function serverURL(value) {
 }
 
 export function validatePolicy(data, now = Date.now()) {
-  if (data?.authentication !== "feishu" || !Number.isSafeInteger(data.revision) || data.revision < 1 || !future(data.expiresAt, now)
+  if (data?.mode !== "direct" || data?.authentication !== "feishu" || !Number.isSafeInteger(data.revision) || data.revision < 1 || !future(data.expiresAt, now)
       || !Array.isArray(data.routes) || !Array.isArray(data.resourcePools)) throw new ClientFailure("服务返回的授权配置无效，请重新同步。");
   const ids = new Set();
   const routes = data.routes.map(route => {
     if (!route || typeof route.id !== "string" || !route.id || ids.has(route.id) || typeof route.name !== "string" || !route.name)
       throw new ClientFailure("线路标识无效或重复，请管理员检查配置。");
     ids.add(route.id);
-    return { id: route.id, name: route.name, protocol: String(route.protocol || "") };
+    return { id: route.id, name: route.name, protocol: String(route.protocol || ""), ...(route.scheme ? { scheme: String(route.scheme) } : {}) };
   });
   const poolIds = new Set();
   const covered = new Set();
@@ -42,30 +42,37 @@ export function validatePolicy(data, now = Date.now()) {
     return { id: pool.id, name: pool.name, routes: [...pool.routes] };
   });
   if (covered.size !== ids.size) throw new ClientFailure("资源池线路信息不完整，请重新同步。");
-  const gateway = data.gateway || {};
   const connection = data.connection || {};
-  if (connection.enabled && (!ids.has(connection.routeId) || typeof connection.leaseId !== "string" || !connection.leaseId))
+  if (connection.enabled && (!ids.has(connection.routeId) || typeof connection.fingerprint !== "string" || !connection.fingerprint))
     throw new ClientFailure("服务返回的连接不属于当前授权线路。");
-  return { authentication: "feishu", revision: data.revision, expiresAt: data.expiresAt, deviceId: data.deviceId,
+  return { mode: "direct", authentication: "feishu", revision: data.revision, expiresAt: data.expiresAt, deviceId: data.deviceId,
     routes, resourcePools, excludedRoutes: (Array.isArray(data.excludedRoutes) ? data.excludedRoutes : []).map(r => ({ name: String(r.name || "线路"), reason: String(r.reason || "当前不可用") })),
-    gateway: { configured: gateway.configured === true, ready: gateway.ready === true, host: String(gateway.host || ""), port: Number(gateway.port || 0), lastSeen: gateway.lastSeen || null, error: String(gateway.error || "") },
-    connection: { enabled: connection.enabled === true, ready: connection.ready === true, routeId: connection.routeId || "", leaseId: connection.leaseId || "" } };
+    connection: { enabled: connection.enabled === true, ready: connection.ready === true, routeId: connection.routeId || "", fingerprint: connection.fingerprint || "" } };
 }
 
 export function validateProxy(value, policy, now = Date.now()) {
-  if (value?.scheme !== "https" || typeof value.host !== "string" || !value.host || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535
-      || typeof value.username !== "string" || !value.username || typeof value.password !== "string" || !value.password || !future(value.expiresAt, now))
-    throw new ClientFailure("未获得有效的 HTTPS 网关凭证，请重试。");
+  const allowed = new Set(["scheme", "host", "port", "username", "password", "fingerprint", "expiresAt"]);
+  if (value && Object.keys(value).some(key => !allowed.has(key))) throw new ClientFailure("代理包含 Chrome 无法应用的附加参数，请管理员检查节点。");
+  if (!["http", "https", "socks4", "socks5"].includes(value?.scheme) || typeof value.host !== "string" || !value.host || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535
+      || value.username !== undefined && typeof value.username !== "string" || value.password !== undefined && typeof value.password !== "string" || !future(value.expiresAt, now))
+    throw new ClientFailure("未获得有效的 Chrome 直连代理配置，请重试。");
   const host = normalizeHost(value.host);
-  if (!/^[a-z0-9.-]+$/.test(host) || host.includes("..") || normalizeHost(policy.gateway.host) !== host || policy.gateway.port !== value.port)
-    throw new ClientFailure("网关地址与授权配置不一致，请重新同步。");
-  return { scheme: "https", host, port: value.port, username: value.username, password: value.password, expiresAt: value.expiresAt };
+  if (host.includes(":")) { try { new URL(`http://[${host}]/`); } catch { throw new ClientFailure("代理 IPv6 地址无效。"); } }
+  if ((!/^[a-z0-9.-]+$/.test(host) && !/^[a-f0-9:]+$/.test(host)) || host.includes("..") || !policy.connection.enabled || !policy.connection.ready
+      || typeof value.fingerprint !== "string" || !value.fingerprint || value.fingerprint !== policy.connection.fingerprint)
+    throw new ClientFailure("代理节点与授权配置不一致，请重新同步。");
+  const username = value.username || "", password = value.password || "";
+  if (value.scheme.startsWith("socks") && (username || password)) throw new ClientFailure("Chrome 不支持 SOCKS 用户名密码认证。");
+  return { scheme: value.scheme, host, port: value.port, username, password, fingerprint: value.fingerprint, expiresAt: value.expiresAt };
 }
 
 export function proxyConfig(proxy, server, extensionId) {
   const direct = [new URL(server).hostname, "accounts.feishu.cn", "open.feishu.cn", `${extensionId}.chromiumapp.org`];
-  const marker = `// Relay browser proxy ${extensionId}\n// Lease ${JSON.stringify(proxy.leaseId || "")}`;
-  return { mode: "pac_script", pacScript: { mandatory: true, data: `${marker}\nfunction FindProxyForURL(url, host) {\n  var direct = ${JSON.stringify(direct)};\n  for (var i = 0; i < direct.length; i++) if (host.toLowerCase() === direct[i]) return "DIRECT";\n  return ${JSON.stringify(`HTTPS ${proxy.host}:${proxy.port}`)};\n}` } };
+  const marker = `// Relay browser direct proxy ${extensionId}\n// Binding ${JSON.stringify(proxy.fingerprint || "")}`;
+  const authority = proxy.host.includes(":") ? `[${proxy.host}]:${proxy.port}` : `${proxy.host}:${proxy.port}`;
+  const scheme = { http: "PROXY", https: "HTTPS", socks4: "SOCKS4", socks5: "SOCKS5" }[proxy.scheme];
+  if (!scheme) throw new ClientFailure("Chrome 不支持此代理协议。");
+  return { mode: "pac_script", pacScript: { mandatory: true, data: `${marker}\nfunction FindProxyForURL(url, host) {\n  var direct = ${JSON.stringify(direct)};\n  for (var i = 0; i < direct.length; i++) if (host.toLowerCase() === direct[i]) return "DIRECT";\n  return ${JSON.stringify(`${scheme} ${authority}`)};\n}` } };
 }
 
 export class BrowserController {
@@ -85,8 +92,12 @@ export class BrowserController {
       const cached = (await this.chrome.storage.session.get(SESSION_KEY))[SESSION_KEY];
       if (cached?.token && typeof cached.token === "string") this.session = { ...emptySession(), ...cached };
       if (!this.session.token) await this.clearProxy();
-      else if (this.session.connected && (!this.session.proxy || !this.session.policy || Date.parse(this.session.policy.expiresAt) <= this.now())) {
+      else if (this.session.policy && this.session.policy.mode !== "direct") {
         await this.clearProxy(); this.session.connected = false; this.session.proxy = null;
+        this.session.activeRouteId = ""; this.session.policy = null; this.session.selectedPoolId = ""; this.session.selectedRouteId = "";
+        this.session.message = "已升级为纯扩展直连，登录已保留，请同步并选择兼容节点后连接。";
+      } else if (this.session.connected && (!this.session.proxy || !this.session.policy || !future(this.session.policy.expiresAt, this.now()))) {
+        await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = "";
         this.session.message = "配置授权已过期，登录已保留，请同步后重新连接。";
       }
       await this.persist();
@@ -206,19 +217,19 @@ export class BrowserController {
   }
   async synchronize(epoch) {
     if (!await this.renew(epoch)) return;
-    const data = await this.request("/api/browser/policy");
+    const data = await this.request("/api/browser/direct/policy");
     if (epoch !== this.generation) return;
     const policy = this.acceptPolicy(data);
-    if (this.session.connected && (!policy.connection.enabled || !this.session.proxy || this.session.proxy.leaseId !== policy.connection.leaseId
-        || !policy.gateway.configured || normalizeHost(policy.gateway.host) !== this.session.proxy.host || policy.gateway.port !== this.session.proxy.port
-        || !policy.routes.some(route => route.id === this.session.activeRouteId))) {
+    if (this.session.connected && (!policy.connection.enabled || !policy.connection.ready || !this.session.proxy
+        || policy.connection.routeId !== this.session.activeRouteId || !policy.routes.some(route => route.id === this.session.activeRouteId))) {
       await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = "";
       this.session.message = "服务端连接授权已变更，请确认线路后重新连接。";
-    } else if (this.session.connected && !policy.connection.ready) {
-      this.session.message = "网关暂时未确认就绪，已保留有效连接，正在等待恢复。";
+    } else if (this.session.connected && this.session.proxy.fingerprint !== policy.connection.fingerprint) {
+      await this.applyDirect("connect", this.session.activeRouteId, epoch);
+      if (epoch !== this.generation) return;
+      this.session.message = "节点配置已更新，已应用最新代理参数。";
     } else {
       if (this.session.connected) {
-        this.session.activeRouteId = policy.connection.routeId;
         const pool = policy.resourcePools.find(p => p.id === this.session.selectedPoolId);
         if (pool?.routes.includes(this.session.activeRouteId)) this.session.selectedRouteId = this.session.activeRouteId;
       }
@@ -236,20 +247,34 @@ export class BrowserController {
       this.session.message = "已筛选资源池；当前连接保持原线路。"; await this.persist();
     });
   }
-  async waitReady(policy, routeId, epoch) {
-    const deadline = this.now() + 15000;
-    for (let attempt = 0; attempt < 15; attempt++) {
-      if (epoch !== this.generation) return null;
-      if (policy.connection.enabled && policy.connection.ready && policy.connection.routeId === routeId) return policy;
-      const remaining = deadline - this.now();
-      if (remaining <= 0) break;
-      await this.sleep(Math.min(1000, remaining));
-      if (epoch !== this.generation) return null;
-      const next = await this.request("/api/browser/policy", { timeout: Math.max(1, deadline - this.now()) });
-      if (epoch !== this.generation) return null;
-      policy = this.acceptPolicy(next);
+  async applyDirect(command, routeId, epoch) {
+    const token = this.session.token, serverAddress = this.preferences.serverAddress;
+    let committed = false, installedProxy;
+    try {
+      const result = await this.request(`/api/browser/direct/${command}`, { token, serverAddress, body: { routeId } });
+      if (epoch !== this.generation) return;
+      const policy = this.acceptPolicy(result);
+      if (policy.connection.routeId !== routeId) throw new ClientFailure("服务返回的节点与所选线路不一致，请重试。");
+      installedProxy = validateProxy(result.proxy, policy, this.now());
+      // Chrome may challenge for proxy authentication as soon as settings.set
+      // resolves, before any ordinary navigation finishes.
+      this.session.proxy = installedProxy; this.session.connected = true; await this.persist();
+      if (epoch !== this.generation) return;
+      await this.setProxy(installedProxy, serverAddress);
+      if (epoch !== this.generation) return;
+      this.session.activeRouteId = routeId; this.authAttempts.clear(); await this.persist(); committed = true;
+    } finally {
+      if (!committed) {
+        if (installedProxy) await this.clearMatchingProxy(installedProxy, serverAddress).catch(() => {});
+        if (epoch === this.generation) {
+          // A failed switch must not leave the prior node silently active after
+          // the server has recorded a different binding.
+          await this.clearProxy().catch(() => {});
+          this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; await this.persist();
+        }
+        await this.request("/api/browser/direct/disconnect", { token, serverAddress, body: {}, timeout: 3000 }).catch(() => {});
+      }
     }
-    throw new ClientFailure("网关尚未确认所选线路，请稍后重试。");
   }
   async connect() {
     return this.action(async epoch => {
@@ -257,35 +282,10 @@ export class BrowserController {
       this.requireSession(); await this.synchronize(epoch); if (epoch !== this.generation) return;
       const routeId = this.session.selectedRouteId;
       if (!this.session.policy?.routes.some(route => route.id === routeId)) throw new ClientFailure("请先选择已授权线路。");
-      this.session.message = "正在等待企业网关确认连接…"; await this.persist();
-      const token = this.session.token, serverAddress = this.preferences.serverAddress;
-      let committed = false, installedProxy;
-      try {
-        const result = await this.request("/api/browser/connect", { token, serverAddress, body: { routeId } });
-        if (epoch !== this.generation) return;
-        const initial = this.acceptPolicy(result);
-        const proxy = validateProxy(result.proxy, initial, this.now());
-        const ready = await this.waitReady(initial, routeId, epoch);
-        if (!ready || epoch !== this.generation) return;
-        if (normalizeHost(ready.gateway.host) !== proxy.host || ready.gateway.port !== proxy.port) throw new ClientFailure("网关地址已更新，请重新连接。");
-        installedProxy = { ...proxy, leaseId: ready.connection.leaseId };
-        // Make credentials available before Chrome emits a proxy challenge.
-        this.session.proxy = installedProxy; this.session.connected = true; await this.persist();
-        if (epoch !== this.generation) return;
-        await this.setProxy(installedProxy, serverAddress);
-        if (epoch !== this.generation) return;
-        this.session.activeRouteId = routeId; this.authAttempts.clear();
-        this.session.message = "已连接，仅当前 Chrome 配置文件的普通窗口使用企业代理。";
-        await this.persist(); committed = true;
-      } finally {
-        if (!committed) {
-          if (installedProxy) await this.clearMatchingProxy(installedProxy, serverAddress).catch(() => {});
-          if (epoch === this.generation) { this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; await this.persist(); }
-          // The captured identity ensures a late operation cannot disconnect a
-          // subsequent login or send its old token to a newly chosen server.
-          await this.request("/api/browser/disconnect", { token, serverAddress, body: {}, timeout: 3000 }).catch(() => {});
-        }
-      }
+      this.session.message = "正在应用所选直连代理…"; await this.persist();
+      await this.applyDirect("connect", routeId, epoch);
+      if (epoch !== this.generation) return;
+      this.session.message = "已应用代理，仅当前 Chrome 配置文件的普通窗口使用所选节点。"; await this.persist();
     });
   }
   async chooseRoute(routeId) {
@@ -295,19 +295,16 @@ export class BrowserController {
       if (!pool?.routes.includes(routeId)) throw new ClientFailure("该线路不属于所选资源池。");
       if (!this.session.connected) { this.session.selectedRouteId = routeId; await this.persist(); return; }
       if (!await this.renew(epoch)) return;
-      const result = await this.request("/api/browser/select", { body: { routeId } });
+      await this.applyDirect("select", routeId, epoch);
       if (epoch !== this.generation) return;
-      const policy = await this.waitReady(this.acceptPolicy(result), routeId, epoch);
-      if (!policy || epoch !== this.generation) return;
-      if (!this.session.proxy || this.session.proxy.leaseId !== policy.connection.leaseId) throw new ClientFailure("连接凭证已变化，请断开后重新连接。");
-      this.session.selectedRouteId = routeId; this.session.activeRouteId = routeId; this.session.message = "线路已切换，仅影响本人的新请求。"; await this.persist();
+      this.session.selectedRouteId = routeId; this.session.message = "线路已切换。新请求使用所选节点，已有请求可能在原节点完成。"; await this.persist();
     });
   }
   async disconnect() {
     return this.action(async () => {
       await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; this.authAttempts.clear();
       this.session.message = "已断开，Chrome 已恢复原有代理设置。"; await this.persist();
-      if (this.session.token) await this.request("/api/browser/disconnect", { body: {}, timeout: 3000 });
+      if (this.session.token) await this.request("/api/browser/direct/disconnect", { body: {}, timeout: 3000 });
     });
   }
   async logout() {
@@ -329,6 +326,7 @@ export class BrowserController {
     await this.initialize();
     const proxy = this.session.proxy;
     if (!this.session.connected || !proxy || !this.session.token || !this.session.policy || Date.parse(this.session.policy.expiresAt) <= this.now()
+        || !["http", "https"].includes(proxy.scheme) || (!proxy.username && !proxy.password)
         || !details.isProxy || normalizeHost(details.challenger?.host) !== proxy.host || Number(details.challenger?.port) !== proxy.port) return {};
     const key = String(details.requestId);
     const count = (this.authAttempts.get(key) || 0) + 1;
@@ -341,7 +339,7 @@ export class BrowserController {
     await this.initialize(); const s = this.session, policy = s.policy;
     return { serverAddress: this.preferences.serverAddress, authenticated: Boolean(s.token), name: s.name, busy: this.busy, connected: s.connected,
       message: s.message, revision: policy?.revision || null, resourcePools: policy?.resourcePools || [], routes: policy?.routes || [],
-      excludedRoutes: policy?.excludedRoutes || [], gateway: policy?.gateway || null,
+      excludedRoutes: policy?.excludedRoutes || [], mode: "direct",
       selectedPoolId: s.selectedPoolId, selectedRouteId: s.selectedRouteId, activeRouteId: s.connected ? s.activeRouteId : "" };
   }
 }

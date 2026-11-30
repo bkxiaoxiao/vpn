@@ -2,6 +2,7 @@ import { id, now, text, fail } from "./security.mjs";
 import { parseNodes } from "./subscriptions.mjs";
 import { parseSubscriptionInfo } from "./subscription-info.mjs";
 import { clientCompatibility } from "./client-compatibility.mjs";
+import { chromeProxyIssue } from "./chrome-proxy.mjs";
 
 export function effectiveNodes(data, includeRemoved = false) {
   return data.nodes.filter(n => includeRemoved || !data.removedNodes?.[n.id]).map(n => {
@@ -19,7 +20,8 @@ export function resourceView(resource, vault) {
   const { encrypted, ...r } = resource, data = vault.open(encrypted);
   const nodes = effectiveNodes(data, true);
   const publicNode = ({ id, name, protocol, server, port, outbound, modified, removedAt }) =>
-    ({ id, name, protocol, server, port, modified, removedAt, compatibilityIssue: clientCompatibility(outbound) });
+    ({ id, name, protocol, server, port, modified, removedAt, compatibilityIssue: clientCompatibility(outbound),
+      chromeCompatible: !chromeProxyIssue(outbound), chromeIssue: chromeProxyIssue(outbound) });
   const active = nodes.filter(n => !n.removedAt);
   return { ...r, version: r.version || 0, sourceType: data.sourceUrl ? "subscription" : "manual",
     nodes: active.length, nodeCount: active.length, nodeDetails: active.map(publicNode),

@@ -208,6 +208,9 @@ export async function createControlServer(config, options = {}) {
         actor = session.name || "管理员";
       if (p.startsWith("/api/browser/")) {
         browser.requireBrowser(session);
+        if (m === "GET" && p === "/api/browser/direct/policy") return json(res,200,await browser.directPolicy(session));
+        if (m === "POST" && ["/api/browser/direct/connect","/api/browser/direct/select"].includes(p)) return json(res,200,await browser.directConnect(session,(await readJson(req)).routeId));
+        if (m === "POST" && p === "/api/browser/direct/disconnect") return json(res,200,await browser.directDisconnect(session));
         if (m === "GET" && p === "/api/browser/policy") return json(res, 200, await browser.policy(session));
         if (m === "POST" && p === "/api/browser/session/renew") return json(res, 200, await browser.renew(session));
         if (m === "POST" && p === "/api/browser/connect") return json(res, 200, await browser.connect(session, (await readJson(req)).routeId));
@@ -295,6 +298,7 @@ export async function createControlServer(config, options = {}) {
         data.feishu = await directory.status();
         data.environment.feishu = data.feishu.configured;
         data.browserGateway = await browser.publicStatus();
+        data.browserClient = {mode:"direct",extensionId:"lkajbjlcaenibabpgelakmiobigccegk",supportedProtocols:["HTTP","HTTPS","SOCKS4/5（无认证）"]};
         return json(res, 200, data);
       }
       if (m === "POST" && p === "/api/browser-gateway/config")

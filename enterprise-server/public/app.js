@@ -164,26 +164,13 @@ function toolbar(placeholder, extra = "") {
 function matches(...v) {
   return v.join(" ").toLowerCase().includes(query.toLowerCase());
 }
-function browserGatewayStatus() {
-  const g = state.browserGateway || {};
-  return badge(!g.configured ? "未配置" : g.enabled === false ? "已停用" : g.ready ? "已就绪" : "待连接", g.ready && g.enabled !== false ? "" : "warn");
+function browserClientStatus() {
+  return badge("纯扩展直连", "neutral");
 }
-function browserGatewayCard() {
-  const g = state.browserGateway || {};
-  return `<section class="panel form-panel" id="browser-gateway"><h2>浏览器代理网关</h2><p>Chrome 扩展通过独立 HTTPS 网关转发至员工已获授权的外购节点，每位员工独立选路。</p><div class="detail-row"><span>网关状态</span>${browserGatewayStatus()}</div><div class="detail-row"><span>HTTPS 代理地址</span><b>${g.configured ? esc(g.host) + ":" + esc(g.port) : "尚未配置"}</b></div><div class="detail-row"><span>最近心跳</span><b>${fmtDate(g.lastSeen)}</b></div><div class="detail-row"><span>受信任扩展 ID</span><small>${esc(g.extensionId || "lkajbjlcaenibabpgelakmiobigccegk")}</small></div>${g.error ? `<p class="danger-text">${esc(g.error)}</p>` : ""}<p>控制后台继续运行于 Cloud Run；代理转发服务需在独立服务器部署，并配置可信 TLS 证书。</p><button type="button" class="btn" data-action="browser-gateway-config">${icon("settings")}配置浏览器网关</button>${g.configured ? '<button type="button" class="text-link" data-action="browser-gateway-rotate" style="margin-left:14px">轮换网关接入凭证</button>' : ''}</section>`;
-}
-async function saveBrowserGateway(body) {
-  const result = await api("/browser-gateway/config", "POST", body);
-  close();
-  if (result.token) secretResult("浏览器网关接入凭证", { controlURL: location.origin, token: result.token });
-  else notify("浏览器网关配置已保存；请确认转发服务与证书已部署。");
-  try { await reload(); } catch { notify("网关配置已保存，页面刷新失败；请保管当前显示的接入凭证后重试刷新。"); }
-}
-function configureBrowserGateway() {
-  const g = state.browserGateway || {};
-  modal("配置浏览器代理网关", "网关负责 Chrome 代理转发；Cloud Run 控制服务继续管理飞书身份和资源授权。",
-    `${field("HTTPS 代理域名", "host", g.host || "")}${field("HTTPS 代理端口", "port", g.port || 443, "number")}${select("浏览器网关接入", "enabled", [["true", "启用"], ["false", "停用"]], String(!g.configured || g.enabled !== false))}<p class="form-hint">域名需指向独立代理服务器，并配置受 Chrome 信任的 TLS 证书。此处保存配置不会创建云服务器或修改现有桌面客户端连接方式。</p>`,
-    "保存网关配置", (d) => saveBrowserGateway({ host: d.get("host"), port: Number(d.get("port")), enabled: d.get("enabled") === "true" }));
+function browserClientCard() {
+  const c = state.browserClient || {};
+  const protocols = Array.isArray(c.supportedProtocols) ? c.supportedProtocols : ["HTTP", "HTTPS", "SOCKS4/5（无认证）"];
+  return `<section class="panel form-panel" id="browser-client"><h2>Chrome 浏览器扩展</h2><p>员工通过飞书登录后，扩展仅展示已授权资源池中 Chrome 可直接使用的已发布节点，选择线路即可连接。</p><div class="detail-row"><span>接入方式</span>${browserClientStatus()}</div><div class="detail-row"><span>支持的代理协议</span><b>${protocols.map(esc).join("、")}</b></div><div class="detail-row"><span>受信任扩展 ID</span><small>${esc(c.extensionId || "lkajbjlcaenibabpgelakmiobigccegk")}</small></div><p>无需额外服务器。代理仅作用于当前 Chrome 配置文件的普通窗口，现有桌面客户端保持原连接方式。</p><p>带认证的 SOCKS、SOCKS+TLS 及 SS/VLESS 等协议不会列入可选线路。资源池授权和配置发布仍在本后台统一管理。</p></section>`;
 }
 function overview() {
   const devices = state.employees.flatMap((e) => e.devices),
@@ -195,7 +182,7 @@ function overview() {
     button("刷新数据", "refresh", "refresh") + button("导入资源", "import", "plus", true)) +
     `<section class="stats">${stat("资源总数", state.resources.length, "个", "globe", sum(state.resources, "nodeCount") + " 个已解析节点")}${stat("已授权员工", active.length, "人", "users", devices.filter((d) => !d.revokedAt).length + " 台有效设备")}${stat("资源池", state.pools.length, "个", "layers", "按部门或员工分配已发布线路")}${stat("当前版本已生效", applied, "台", "shield", last ? "版本 v" + last.revision : "尚未发布配置")}</section>
     <section class="middle-grid"><article class="panel">${ph("资源分配", "员工与客户端沿用当前授权资源池", link("管理资源池", "pools"))}${table(["资源池", "节点", "已授权员工"], state.pools.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.count)}</td><td>${esc(p.members)} 人</td></tr>`))}</article>
-    <article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="health-item"><span>浏览器代理网关</span>${browserGatewayStatus()}</div><div class="health-item"><span>最新发布版本</span><b>${last ? "v" + last.revision : "尚未发布"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>需配置外部调度</b></div></div><div class="inline-note">供应商提供的剩余流量与到期信息可在“订阅与节点”中查看。</div></article></section>
+    <article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="health-item"><span>Chrome 扩展接入</span>${browserClientStatus()}</div><div class="health-item"><span>最新发布版本</span><b>${last ? "v" + last.revision : "尚未发布"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>需配置外部调度</b></div></div><div class="inline-note">供应商提供的剩余流量与到期信息可在“订阅与节点”中查看。</div></article></section>
     <section class="bottom-grid"><article class="panel table-panel">${ph("订阅资源", "服务端解析与加密存储", link("查看全部", "resources"))}${resourcesTable(state.resources.slice(0, 4))}</article><article class="panel">${ph("最近活动", "可追溯的资源、授权和配置变更")}<div class="timeline">${state.logs.slice(0, 4).map((l) => `<div class="event"><b>${esc(l.action)}</b><p>${esc(l.target)}</p><small>${fmtDate(l.time)}</small></div>`).join("") || '<p class="muted">尚无操作记录</p>'}</div></article></section>`;
 }
 function resourcesTable(rows) {
@@ -251,7 +238,7 @@ function employees() {
         button("同步飞书员工", "feishu-sync", "refresh") +
         button("添加员工", "new-employee", "plus", true),
     ) +
-    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。Chrome 扩展通过浏览器代理网关使用已授权线路。")}`
+    `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。Chrome 扩展仅同步已授权且浏览器兼容的已发布代理节点。")}`
   );
 }
 function releases() {
@@ -297,10 +284,10 @@ function settings() {
   const s = state.settings;
   return heading("WORKSPACE SETTINGS", "工作空间设置", "管理组织、同步策略和浏览器代理接入。", button("保存设置", "save-settings", "check", true)) +
     `<form id="settings-form"><div class="form-grid"><section class="panel form-panel"><h2>组织设置</h2><p>当前工作空间统一管理员工与资源。</p>${field("工作空间名称", "workspace", s.workspace)}${select("每人设备上限", "limit", [1, 2, 3, 5, 10].map((n) => [n, n + " 台"]), s.limit)}${select("订阅刷新间隔", "interval", [[15, "15 分钟"], [30, "30 分钟"], [60, "1 小时"], [360, "6 小时"]], s.interval)}<p>外部定时任务调用刷新接口时，服务端按此间隔判断哪些订阅需要更新。</p></section>
-    <section class="panel form-panel"><h2>客户端授权策略</h2><p>现有桌面客户端沿用当前连接方式，Chrome 扩展单独通过浏览器网关接入。</p>${select("客户端配置有效期", "grace", [[1, "1 小时"], [4, "4 小时"], [24, "24 小时"]], s.grace)}<p>客户端运行期间定期在线校验和续期。员工停用、设备撤销或主动退出后停止使用。</p></section>
+    <section class="panel form-panel"><h2>客户端授权策略</h2><p>现有桌面客户端沿用当前连接方式，Chrome 扩展直连浏览器兼容的已授权代理节点。</p>${select("客户端配置有效期", "grace", [[1, "1 小时"], [4, "4 小时"], [24, "24 小时"]], s.grace)}<p>客户端运行期间定期在线校验和续期。员工停用、设备撤销或主动退出后停止使用。</p></section>
     <section class="panel form-panel"><h2>飞书身份与组织同步</h2><p>在飞书集成中配置应用、检查权限并同步员工。</p><div class="detail-row"><span>应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="detail-row"><span>最近同步</span><b>${fmtDate(state.feishu?.lastSync?.at)}</b></div><button type="button" class="btn" data-action="feishu-config" style="margin-top:18px">${icon("settings")}配置飞书集成</button><p>同步不会自动授权新员工。明确离职、冻结或不再可见的已同步员工会被停用。</p></section>
-    ${browserGatewayCard()}
-    <section class="panel form-panel"><h2>服务部署</h2><p>${state.environment.deployed ? "当前服务运行于 Google Cloud Run。" : "Cloud Run 部署文件已提供，尚未执行云端部署。"}</p><div class="detail-row"><span>当前数据库</span><b>${esc(state.environment.database)}</b></div><div class="detail-row"><span>当前环境</span><b>${state.environment.local ? "本机开发" : "服务端环境"}</b></div><div class="detail-row"><span>Cloud Run 持久化</span><b>外部 PostgreSQL</b></div><p>控制服务管理身份和配置，浏览器网关独立承载 Chrome 代理流量。</p></section></div></form>`;
+    ${browserClientCard()}
+    <section class="panel form-panel"><h2>服务部署</h2><p>${state.environment.deployed ? "当前服务运行于 Google Cloud Run。" : "Cloud Run 部署文件已提供，尚未执行云端部署。"}</p><div class="detail-row"><span>当前数据库</span><b>${esc(state.environment.database)}</b></div><div class="detail-row"><span>当前环境</span><b>${state.environment.local ? "本机开发" : "服务端环境"}</b></div><div class="detail-row"><span>Cloud Run 持久化</span><b>外部 PostgreSQL</b></div><p>控制服务管理身份和配置，Chrome 扩展直接连接已授权的兼容代理节点。</p></section></div></form>`;
 }
 function modal(title, desc, body, label, submit) {
   returnFocus = document.activeElement;
@@ -514,14 +501,6 @@ const actions = {
   "new-pool": () => editPool(),
   "new-employee": () => editEmployee(),
   publish: () => publish(),
-  "browser-gateway-config": configureBrowserGateway,
-  "browser-gateway-rotate": () => {
-    const g = state.browserGateway;
-    if (!g?.configured) return notify("请先配置浏览器代理网关");
-    modal("轮换网关接入凭证", "旧接入凭证将立即失效，需要在代理服务器更新。",
-      '<p class="guide-text">轮换可能中断浏览器扩展流量；请准备好更新远程网关配置。现有桌面客户端连接方式和员工资源池授权保持不变。新凭证仅显示一次。</p>',
-      "确认轮换凭证", () => saveBrowserGateway({ host: g.host, port: g.port, enabled: g.enabled !== false, rotateToken: true }));
-  },
   "save-settings": async () => {
     const d = Object.fromEntries(new FormData($("#settings-form")));
     for (const k of ["interval", "limit", "grace"]) d[k] = Number(d[k]);
@@ -534,10 +513,10 @@ const actions = {
     modal(
       "从资源到员工",
       "按以下步骤启用服务。",
-      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. 使用 Chrome 扩展前，在工作空间设置中配置并部署浏览器代理网关。</p>',
+      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. Chrome 扩展中选择浏览器兼容的已授权节点并连接，无需额外服务器。</p>',
       null,
     ),
-  notifications: () => { go("settings"); notify("浏览器代理网关状态可在工作空间设置中查看。"); },
+  notifications: () => { go("settings"); notify("Chrome 扩展接入说明可在工作空间设置中查看。"); },
   workspace: () => notify(state.settings.workspace),
   profile: () =>
     modal(

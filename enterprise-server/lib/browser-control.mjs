@@ -2,9 +2,10 @@ import net from "node:net";
 import { id, hash, text, fail, equal, now } from "./security.mjs";
 import { isPublicIp } from "./subscriptions.mjs";
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
+import { chromeProxy, chromeProxyIssue } from "./chrome-proxy.mjs";
 
 export const CHROME_EXTENSION_ID = "lkajbjlcaenibabpgelakmiobigccegk";
-export const browserPaths = /^\/api\/browser\/(?:auth\/(?:start|exchange)|session\/renew|policy|connect|select|disconnect|logout)$/;
+export const browserPaths = /^\/api\/browser\/(?:auth\/(?:start|exchange)|session\/renew|policy|connect|select|disconnect|logout|direct\/(?:policy|connect|select|disconnect))$/;
 export function extensionIds(config) { return config.chromeExtensionIds || [CHROME_EXTENSION_ID]; }
 export function trustedExtension(origin, config) {
   return extensionIds(config).some(value => origin === "chrome-extension://" + value);
@@ -42,7 +43,7 @@ export class BrowserControl {
     this.service.requireFeishu(session);
     if (!session.deviceId || session.clientType !== "chrome") fail("需要飞书浏览器设备会话", 403);
   }
-  async state(t, session) {
+  async state(t, session, direct = false) {
     this.requireBrowser(session);
     const current = await t.get("sessions", session.id), device = await t.get("devices", session.deviceId);
     if (!current || current.expires <= Date.now()) fail("会话已失效，请重新登录", 401);
@@ -53,10 +54,42 @@ export class BrowserControl {
       if (error.status === 403 && error.message === "没有获授权的已发布节点") fail("暂无获授权的已发布线路，请管理员分配资源后同步", 409);
       throw error;
     }
-    const nodes = assigned.nodes.filter(n => !clientCompatibility(n.outbound));
+    const issue = direct ? chromeProxyIssue : clientCompatibility;
+    const nodes = assigned.nodes.filter(n => !issue(n.outbound));
     const ids = new Set(nodes.map(n => n.id));
     const pools = assigned.pools.map(p => ({ id: p.id, name: p.name, routes: [...new Set(p.nodes.filter(n => ids.has(n.id)).map(n => n.id))] })).filter(p => p.routes.length);
-    return { ...assigned, nodes, pools, excluded: assigned.nodes.filter(n => !ids.has(n.id)).map(n => ({ name: n.name, reason: clientCompatibility(n.outbound) })) };
+    return { ...assigned, nodes, pools, excluded: assigned.nodes.filter(n => !ids.has(n.id)).map(n => ({ name: n.name, reason: issue(n.outbound) })) };
+  }
+  async directPolicy(session) {
+    return this.db.tx(async t => {
+      const state = await this.state(t, session, true);
+      let binding = await t.get("browserDirectConnections", session.id);
+      const selected = binding && state.nodes.find(node => node.id === binding.routeId);
+      if (binding && (!selected || binding.expires <= Date.now())) { await t.del("browserDirectConnections",session.id); binding = null; }
+      const fingerprint = selected && binding ? this.directFingerprint(selected) : "";
+      return { mode:"direct", authentication:"feishu", deviceId:session.deviceId, revision:state.revision,
+        expiresAt:new Date(Math.min(session.expires,Date.now()+120_000)).toISOString(), resourcePools:state.pools,
+        routes:state.nodes.map(node => ({id:node.id,name:node.name,protocol:chromeProxy(node.outbound).scheme})), excludedRoutes:state.excluded,
+        connection:{enabled:!!binding,ready:!!binding,routeId:binding?.routeId || "",fingerprint} };
+    });
+  }
+  directFingerprint(node) { return hash(JSON.stringify([node.id,node.outbound])); }
+  async directConnect(session, routeId) {
+    const result = await this.db.tx(async t => {
+      const state = await this.state(t,session,true);
+      const node = state.nodes.find(node => node.id === routeId);
+      if (!node) fail("该线路未获授权或不支持 Chrome 直连",409);
+      const fingerprint = this.directFingerprint(node);
+      const expires = Math.min(session.expires,Date.now()+leaseLifetime);
+      await t.put("browserDirectConnections",session.id,{id:session.id,deviceId:session.deviceId,routeId,fingerprint,expires});
+      return {...chromeProxy(node.outbound),fingerprint,expiresAt:new Date(expires).toISOString()};
+    });
+    return {...await this.directPolicy(session),proxy:result};
+  }
+  async directDisconnect(session) {
+    this.requireBrowser(session);
+    await this.db.tx(t => t.del("browserDirectConnections",session.id));
+    return {ok:true};
   }
   async policy(session) {
     return this.db.tx(async t => {
@@ -105,6 +138,8 @@ export class BrowserControl {
     await this.db.tx(async t => {
       const current = await t.get("sessions", session.id);
       if (!current) fail("会话已失效，请重新登录", 401);
+      const binding = await t.get("browserDirectConnections",session.id);
+      if (binding && binding.expires > Date.now()) await t.put("browserDirectConnections",session.id,{...binding,expires:Math.min(current.expires,Date.now()+leaseLifetime)});
       for (const lease of await t.list("browserLeases")) {
         // A stopped/expired proxy lease is never resurrected by a late heartbeat.
         if (lease.sessionId === session.id && lease.expires > Date.now())
@@ -116,6 +151,7 @@ export class BrowserControl {
   async disconnect(session, logout = false) {
     this.requireBrowser(session);
     await this.db.tx(async t => {
+      await t.del("browserDirectConnections",session.id);
       for (const lease of await t.list("browserLeases")) if (lease.sessionId === session.id) await t.del("browserLeases", lease.id);
       if (logout) await t.del("sessions", session.id);
     });

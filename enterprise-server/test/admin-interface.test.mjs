@@ -25,7 +25,7 @@ async function interfaceFixture() {
     employees: [{ id: "employee", name: "员工甲", dept: "IT", openId: "ou_test", enabled: true, directoryState: "active", poolIds: ["pool"], devices: [{ id: "device", name: "Mac", platform: "macOS", ackStage: "applied", ackRevision: 1 }] }],
     releases: [{ id: "release", revision: 1 }], logs: [],
     feishu: { configured: true, adminIds: [], administrators: [], departments: [] },
-    browserGateway: { configured: false, enabled: false, ready: false, extensionId: "lkajbjlcaenibabpgelakmiobigccegk" },
+    browserClient: { mode: "direct", extensionId: "lkajbjlcaenibabpgelakmiobigccegk", supportedProtocols: ["HTTP", "HTTPS", "SOCKS4/5（无认证）"] },
   };
   const context = vm.createContext({
     console, URLSearchParams, Date,
@@ -41,8 +41,7 @@ async function interfaceFixture() {
     fixture,
     fetch: async (path, options = {}) => {
       calls.push({ path, ...options });
-      const body = path === "/api/bootstrap" ? fixture
-        : path === "/api/browser-gateway/config" ? { configured: true, token: "test-only-private-gateway-token" } : {};
+      const body = path === "/api/bootstrap" ? fixture : {};
       return { ok: true, json: async () => structuredClone(body) };
     },
   });
@@ -58,7 +57,7 @@ test("admin views no longer depend on employee metering and retain resource, gra
   assert.deepEqual(navigation, ["overview", "resources", "pools", "employees", "releases", "audit", "feishu", "settings"]);
   for (const page of navigation) {
     a.evaluate(`page=${JSON.stringify(page)};render()`);
-    assert.doesNotMatch(a.element("#main").innerHTML, /员工用量排行|区间用量|计量网关|暂无计量采样/);
+    assert.doesNotMatch(a.element("#main").innerHTML, /员工用量排行|区间用量|计量网关|暂无计量采样|浏览器代理网关|browser-gateway/);
   }
   a.evaluate('page="employees";render()');
   assert.match(a.element("#main").innerHTML, /批量授权 \/ 分配资源/);
@@ -91,58 +90,32 @@ test("workspace save preserves existing desktop delivery mode without exposing t
   assert.deepEqual(JSON.parse(request.body), { workspace: "Example", interval: 30, limit: 3, grace: 4, deliveryMode: "gateway" });
 });
 
-test("browser gateway configuration shows one-time credentials only in its private result dialog", async () => {
+test("Chrome direct setup explains supported nodes and requires no remote gateway configuration", async () => {
   const a = await interfaceFixture();
-  await a.evaluate('saveBrowserGateway({host:"proxy.example.com",port:443,enabled:true})');
-  const request = a.calls.find(c => c.path === "/api/browser-gateway/config");
-  assert.equal(request.method, "POST");
-  assert.deepEqual(JSON.parse(request.body), { host: "proxy.example.com", port: 443, enabled: true });
-  assert.match(a.element("#overlay").innerHTML, /test-only-private-gateway-token/);
-  assert.doesNotMatch(a.element("#main").innerHTML, /test-only-private-gateway-token/);
-  assert.equal(a.fixture.browserGateway.token, undefined);
-  a.evaluate("close()");
-  assert.equal(a.element("#overlay").innerHTML, "");
+  const card = a.evaluate("browserClientCard()");
+  assert.match(card, /Chrome 浏览器扩展/);
+  assert.match(card, /纯扩展直连/);
+  assert.match(card, /HTTP、HTTPS、SOCKS4\/5（无认证）/);
+  assert.match(card, /无需额外服务器/);
+  assert.match(card, /当前 Chrome 配置文件的普通窗口/);
+  assert.match(card, /带认证的 SOCKS、SOCKS\+TLS 及 SS\/VLESS/);
+  assert.doesNotMatch(card, /data-action=|网关|token|password|name="host"|name="port"/);
+  assert.equal(a.evaluate('actions["browser-gateway-config"]'), undefined);
+  assert.equal(a.evaluate('actions["browser-gateway-rotate"]'), undefined);
+  a.evaluate('actions.guide()');
+  assert.match(a.element("#overlay").innerHTML, /无需额外服务器/);
+  assert.doesNotMatch(a.element("#overlay").innerHTML, /网关/);
+  assert.equal(a.calls.length, 0);
 });
 
-test("first browser gateway setup defaults enabled while existing disabled configuration stays disabled", async () => {
+test("direct extension metadata is escaped and stale gateway metadata is ignored", async () => {
   const a = await interfaceFixture();
-  a.evaluate("configureBrowserGateway()");
-  const first = a.element("#overlay").innerHTML.match(/<select name="enabled">([\s\S]*?)<\/select>/)?.[1];
-  assert.match(first, /<option value="true" selected>启用<\/option>/);
-  assert.doesNotMatch(first, /<option value="false" selected>/);
-  a.fixture.browserGateway = { configured: true, enabled: false, ready: false, host: "proxy.example.com", port: 443 };
-  a.evaluate("configureBrowserGateway()");
-  const existing = a.element("#overlay").innerHTML.match(/<select name="enabled">([\s\S]*?)<\/select>/)?.[1];
-  assert.match(existing, /<option value="false" selected>停用<\/option>/);
-});
-
-test("one-time gateway token stays visible when bootstrap refresh fails after a successful save", async () => {
-  const a = await interfaceFixture();
-  const fetch = a.context.fetch;
-  a.context.fetch = async (path, options) => {
-    if (path === "/api/bootstrap") {
-      // The credential must already be reviewable before a subsequent request
-      // can fail: the service only retains its hash and cannot show it again.
-      assert.match(a.element("#overlay").innerHTML, /test-only-private-gateway-token/);
-      throw new Error("Test-only refresh failure");
-    }
-    return fetch(path, options);
-  };
-  await a.evaluate('saveBrowserGateway({host:"proxy.example.com",port:443,enabled:true})');
-  assert.match(a.element("#overlay").innerHTML, /test-only-private-gateway-token/);
-  assert.match(a.element("#toast").textContent, /配置已保存，页面刷新失败/);
-  assert.equal(a.fixture.browserGateway.token, undefined);
-  a.evaluate("close()");
-  assert.equal(a.element("#overlay").innerHTML, "");
-});
-
-test("browser gateway status distinguishes disabled from healthy and escapes public fields", async () => {
-  const a = await interfaceFixture();
-  a.fixture.browserGateway = { configured: true, enabled: false, ready: true, host: '<script>alert(1)</script>', port: 443, error: '<img src=x onerror=alert(1)>' };
-  assert.match(a.evaluate("browserGatewayStatus()"), /已停用/);
-  const card = a.evaluate("browserGatewayCard()");
+  a.fixture.browserClient = { mode: "direct", extensionId: '<script>alert(1)</script>', supportedProtocols: ['<img src=x onerror=alert(1)>'] };
+  a.fixture.browserGateway = { configured: true, token: "must-not-render", host: "old-proxy.example.com" };
+  const card = a.evaluate("browserClientCard()");
   assert.ok(card.includes("&lt;script&gt;"));
-  assert.doesNotMatch(card, /<script>|<img src=x/);
-  assert.match(card, /浏览器代理网关/);
-  assert.match(card, /Cloud Run/);
+  assert.ok(card.includes("&lt;img"));
+  assert.doesNotMatch(card, /<script>|<img src=x|must-not-render|old-proxy/);
+  delete a.fixture.browserClient;
+  assert.match(a.evaluate("browserClientCard()"), /HTTP、HTTPS、SOCKS4\/5（无认证）/);
 });

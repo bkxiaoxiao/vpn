@@ -39,7 +39,7 @@ async function fixture(t) {
     await ack(); return result;
   }
   async function ack() { const s = await app.browser.snapshot(); await app.browser.heartbeat({ ready:true,digest:s.digest,appliedLeases:s.clients.map(c=>({id:c.id,version:c.version})) }); return s; }
-  return { ...app, config, request, login, readyGateway, ack, employees, pool };
+  return { ...app, config, request, login, readyGateway, ack, employees, pool, resource };
 }
 test("Chrome OAuth uses fixed allowlisted callback, PKCE and browser-only device sessions", async t => {
   const a = await fixture(t), login = await a.login();
@@ -114,4 +114,48 @@ test("gateway is required and rotation is isolated from native clients and all l
   assert.deepEqual(await a.db.list("releases"),records); assert.deepEqual(await a.db.get("settings","main"),settings);
   const bootstrap = await (await a.request("/api/bootstrap")).json();
   assert.ok(!JSON.stringify(bootstrap).includes(next.token)); assert.ok(!JSON.stringify(bootstrap).includes('"tokenHash"'));
+});
+test("direct Chrome policy lists only compatible granted routes and returns credentials only on selected connection", async t=>{
+  const a=await fixture(t), login=await a.login();
+  const extra=await a.service.addResource({name:"mixed",vendor:"test",content:JSON.stringify({outbounds:[
+    {type:"socks",tag:"anonymous",server:"anon.example.com",server_port:1080},
+    {type:"socks",tag:"credentialed",server:"credentialed.example.com",server_port:1080,username:"user",password:"secret"},
+    {type:"http",tag:"HTTPS",server:"https.example.com",server_port:443,tls:{enabled:true}},
+    {type:"vless",tag:"VLESS",server:"vless.example.com",server_port:443,uuid:"11111111-1111-1111-1111-111111111111"},
+    {type:"http",tag:"custom-SNI",server:"sni.example.com",server_port:443,tls:{enabled:true,server_name:"other.example.com"}}
+  ]})},"test");
+  await a.service.pool({...a.pool,sourceIds:[a.resource.id,extra.id]},a.pool.id,"test");await a.service.publish({note:"mixed"},"test");
+  const p=await(await a.request("/api/browser/direct/policy",undefined,login.token,{origin})).json();
+  assert.equal(p.mode,"direct");assert.equal(p.routes.length,4);assert.equal(p.excludedRoutes.length,3);assert.equal(p.connection.enabled,false);
+  assert.ok(!JSON.stringify(p).includes("upstream-private")&&!JSON.stringify(p).includes('"password"'));
+  const selected=p.routes.find(n=>n.name==="A");
+  const response=await a.request("/api/browser/direct/connect",{routeId:selected.id},login.token,{origin});assert.equal(response.status,200);
+  const c=await response.json();assert.equal(c.proxy.scheme,"http");assert.equal(c.proxy.password,"upstream-private");assert.equal(c.connection.ready,true);assert.equal(c.proxy.fingerprint,c.connection.fingerprint);
+  assert.equal((await a.db.list("browserLeases")).length,0);
+  assert.equal((await a.request("/api/browser/direct/select",{routeId:"not-granted"},login.token)).status,409);
+  const socks=p.routes.find(n=>n.name==="anonymous");const switched=await(await a.request("/api/browser/direct/select",{routeId:socks.id},login.token)).json();
+  assert.equal(switched.proxy.scheme,"socks5");assert.equal(switched.proxy.username,undefined);assert.equal(switched.proxy.password,undefined);
+  assert.equal((await a.request("/api/browser/direct/disconnect",{},login.token)).status,200);
+  assert.equal((await(await a.request("/api/browser/direct/policy",undefined,login.token)).json()).connection.enabled,false);
+});
+test("direct bindings renew, reflect changed credentials and disappear on route removal without changing desktop access",async t=>{
+  const a=await fixture(t), login=await a.login(), native=await a.login("B",randomUUID(),true);
+  let p=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  const connected=await(await a.request("/api/browser/direct/connect",{routeId:p.routes[0].id},login.token)).json();
+  const binding=(await a.db.list("browserDirectConnections"))[0];
+  await a.db.tx(t=>t.put("browserDirectConnections",binding.id,{...binding,expires:Date.now()+1000}));
+  assert.equal((await a.request("/api/browser/session/renew",{},login.token)).status,200);
+  assert.ok((await a.db.get("browserDirectConnections",binding.id)).expires>Date.now()+80000);
+  const release=(await a.db.list("releases"))[0];const snapshot=a.service.vault.open(release.encrypted);
+  snapshot[0].nodes[0].outbound.password="updated-private";
+  // Isolated fixture simulates an effective credential update with a stable ID.
+  await a.db.tx(t=>t.put("releases",release.id,{...release,encrypted:a.service.vault.seal(snapshot)}));
+  p=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  assert.notEqual(p.connection.fingerprint,connected.proxy.fingerprint);assert.ok(!JSON.stringify(p).includes("updated-private"));
+  const updated=await(await a.request("/api/browser/direct/connect",{routeId:binding.routeId},login.token)).json();assert.equal(updated.proxy.password,"updated-private");
+  await a.service.employee({...a.employees[0],poolIds:[]},a.employees[0].id,"test");
+  assert.equal((await a.request("/api/browser/direct/policy",undefined,login.token)).status,409);
+  assert.equal((await a.request("/api/browser/session/renew",{},login.token)).status,200);
+  assert.equal((await a.request("/api/client/policy",undefined,native.token)).status,200);
+  await a.request("/api/browser/logout",{},login.token);assert.equal((await a.db.list("browserDirectConnections")).length,0);
 });

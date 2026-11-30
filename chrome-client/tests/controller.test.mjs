@@ -20,8 +20,19 @@ function fixture(){
  return{controller:new BrowserController(chrome,{fetcher}),chrome,apiCalls,sets,clears,policy,fail(s){failure=s},control(v){effective=v},updateEndpoint(){revision++},removeActive(){removed=true},get exchanges(){return exchanges},get flowURL(){return flowURL}};
 }
 const pac=config=>new Function(config.pacScript.data+";return FindProxyForURL;")();
-test("manifest keeps fixed identity, is direct version 0.1.1 and disables native/incognito",async()=>{
- const m=JSON.parse(await readFile(new URL("../manifest.json",import.meta.url))),hex=createHash("sha256").update(Buffer.from(m.key,"base64")).digest("hex").slice(0,32);assert.equal([...hex].map(c=>String.fromCharCode(97+parseInt(c,16))).join(""),id);assert.equal(m.version,"0.1.1");assert.equal(m.incognito,"not_allowed");assert.ok(!m.permissions.includes("nativeMessaging"));
+test("default browser fetch keeps the WorkerGlobalScope receiver through login and connect",async t=>{
+ const f=fixture(),transport=f.controller.fetcher;
+ t.mock.method(globalThis,"fetch",function(url,options){
+  assert.equal(this,globalThis,"browser fetch requires the WorkerGlobalScope receiver");
+  return transport(url,options);
+ });
+ const controller=new BrowserController(f.chrome);
+ assert.equal((await controller.login()).authenticated,true);
+ assert.equal(f.exchanges,1);
+ assert.equal((await controller.connect()).connected,true);
+});
+test("manifest keeps fixed identity, is direct version 0.1.2 and disables native/incognito",async()=>{
+ const m=JSON.parse(await readFile(new URL("../manifest.json",import.meta.url))),hex=createHash("sha256").update(Buffer.from(m.key,"base64")).digest("hex").slice(0,32);assert.equal([...hex].map(c=>String.fromCharCode(97+parseInt(c,16))).join(""),id);assert.equal(m.version,"0.1.2");assert.equal(m.incognito,"not_allowed");assert.ok(!m.permissions.includes("nativeMessaging"));
 });
 test("Feishu PKCE binds callback; secrets remain session-only and public popup state stays sanitized",async()=>{
  const f=fixture(),s=await f.controller.login(),a=f.apiCalls.find(c=>c.path.endsWith("/auth/start")),b=f.apiCalls.find(c=>c.path.endsWith("/auth/exchange"));assert.equal(s.authenticated,true);assert.equal(s.mode,"direct");assert.equal(a.body.extensionId,id);assert.equal(a.body.challenge,createHash("sha256").update(b.body.verifier).digest("base64url"));assert.equal(f.flowURL.interactive,true);assert.equal(a.headers.authorization,undefined);assert.deepEqual(f.chrome.storage.session.accessLevel,{accessLevel:"TRUSTED_CONTEXTS"});assert.deepEqual(Object.keys(f.chrome.storage.local.data[PREFERENCES_KEY]).sort(),["installationId","serverAddress"]);assert.equal(f.chrome.storage.session.data[SESSION_KEY].token,"secret-token");assert.ok(!JSON.stringify(s).includes("secret-token"));assert.ok(!JSON.stringify(f.chrome.storage.local.data).includes("secret"));

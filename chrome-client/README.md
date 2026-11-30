@@ -1,6 +1,6 @@
 # Relay 企业 Chrome 扩展 · 纯扩展直连
 
-0.1.1 复用现有企业服务的飞书登录与已授权资源池，直接连接采购订阅中 Chrome 原生支持的代理节点。无需远程网关或同时运行 macOS/Windows 客户端。扩展固定 ID `lkajbjlcaenibabpgelakmiobigccegk` 保持不变。
+0.1.2 修复 Chrome 后台请求的 `Illegal invocation` 错误，解决点击飞书登录后无法打开认证窗口的问题。此版本复用现有企业服务的飞书登录与已授权资源池，直接连接采购订阅中 Chrome 原生支持的代理节点。无需远程网关或同时运行 macOS/Windows 客户端。扩展固定 ID `lkajbjlcaenibabpgelakmiobigccegk` 保持不变。
 
 支持标准 HTTP/HTTPS 代理（可带用户名密码），以及不带认证、不带 TLS 的 SOCKS4/SOCKS5。Chrome 不支持 SOCKS 用户名密码认证；SS、VLESS、VMess、Trojan、TUIC 等协议不出现在可选列表。不兼容节点数量与原因可展开查看。自定义 SNI、跳过证书验证、Reality/uTLS、额外证书、传输层包装等 Chrome 不能直接配置的参数应由服务端排除，不能通过删除 TLS 参数降级兼容。HTTPS 代理的服务端证书由 Chrome 正常验证。
 
@@ -23,4 +23,4 @@ npm run check
 npm run package
 ```
 
-产物位于 `dist/Relay-Enterprise-0.1.1-Chrome.zip`。解压后在 `chrome://extensions` 开发者模式中加载包含 `manifest.json` 的目录。0.1.0 升级后会清除旧网关代理，保留当前浏览器中仍有效的飞书会话，重新同步并选择直连节点即可。测试覆盖 Chrome/API 隔离响应；真实 Chrome 加载、飞书窗口及供应商出口还需实际安装验收。
+产物位于 `dist/Relay-Enterprise-0.1.2-Chrome.zip`。解压后在 `chrome://extensions` 开发者模式中加载包含 `manifest.json` 的目录。已有安装可替换原目录中的文件，再点击扩展详情页的“重新加载”。0.1.0 升级后会清除旧网关代理，保留当前浏览器中仍有效的飞书会话，重新同步并选择直连节点即可。22 项隔离测试通过，其中回归测试覆盖浏览器原生 fetch 的接收者要求。2026-11-30 已在现有 Chrome 安装中验证升级、飞书认证窗口、登录回调和授权资源池同步；本次未验证供应商代理出口。

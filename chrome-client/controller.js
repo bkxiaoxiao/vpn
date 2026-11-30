@@ -76,7 +76,9 @@ export function proxyConfig(proxy, server, extensionId) {
 }
 
 export class BrowserController {
-  constructor(chromeAPI, { fetcher = fetch, now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  // Worker fetch requires its global receiver; storing the bare function and
+  // calling this.fetcher() instead throws Illegal invocation before networking.
+  constructor(chromeAPI, { fetcher = (...args) => globalThis.fetch(...args), now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
     this.chrome = chromeAPI; this.fetcher = fetcher; this.now = now; this.sleep = sleep;
     this.session = emptySession(); this.preferences = null; this.generation = 0; this.busy = false; this.initializing = null;
     this.authAttempts = new Map(); this.maintenanceRunning = false;

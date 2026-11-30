@@ -30,7 +30,7 @@ jobs:
           python3 chrome-client/scripts/package.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Relay-Enterprise-0.1.1-Chrome
+          name: Relay-Enterprise-0.1.2-Chrome
           path: |
             chrome-client/dist/*.zip
             chrome-client/dist/SHA256SUMS.txt

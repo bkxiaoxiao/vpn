@@ -6,3 +6,5 @@ xcrun swiftc -swift-version 5 -target arm64-apple-macosx13.0 -module-cache-path 
 build/browser-login-tests
 xcrun swiftc -swift-version 5 -target arm64-apple-macosx13.0 -module-cache-path build/module-cache Sources/EnterpriseAPI.swift Sources/AppRouting.swift Sources/RouteLatency.swift Sources/CoreController.swift Sources/ProxyEngine.swift Tests/CoreRoutingTests.swift -o build/core-routing-tests -framework CryptoKit
 build/core-routing-tests
+xcrun swiftc -swift-version 5 -target arm64-apple-macosx13.0 -module-cache-path build/module-cache Sources/EnterpriseAPI.swift Sources/BrowserLogin.swift Sources/AppRouting.swift Sources/RouteLatency.swift Sources/CoreController.swift Sources/ProxyEngine.swift Sources/SystemProxy.swift Sources/AppModel.swift Tests/SessionTests.swift -o build/session-tests -framework CryptoKit -framework AppKit -framework Security -framework SystemConfiguration
+build/session-tests

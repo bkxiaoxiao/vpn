@@ -19,7 +19,11 @@ import AppKit
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
-    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {model?.shutdown();return .terminateNow}
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        guard let model else { return .terminateNow }
+        Task { await model.shutdown(); sender.reply(toApplicationShouldTerminate:true) }
+        return .terminateLater
+    }
 }
 private let forest=Color(red:0.13,green:0.43,blue:0.32)
 struct MainView:View {
@@ -62,7 +66,8 @@ struct MainView:View {
                         }
                         if model.isConnected { Text("当前连接：" + routeName(model.activeRoute) + (model.visibleRoutes.contains(model.activeRoute) ? "" : "（其他资源池；选择上方线路可切换）")).font(.system(size:9)).foregroundStyle(.secondary) }
                         HStack(spacing:6){if model.measuringLatency{ProgressView().controlSize(.mini)};Text(model.measuringLatency ? "正在检测线路延迟…":model.poolLatencyDate.map{"延迟更新于 "+$0.formatted(date:.omitted,time:.shortened)+" · 每小时更新"} ?? "可手动检测当前资源池，连接后每小时更新").font(.system(size:9)).foregroundStyle(.secondary)}
-                        Text(model.metering=="gateway" ? "企业网关计量模式":"外购节点直连 · 不包含企业网关用量统计").font(.system(size:10)).foregroundStyle(.secondary)}
+                        Text(model.metering=="gateway" ? "企业网关计量模式":"外购节点直连 · 不包含企业网关用量统计").font(.system(size:10)).foregroundStyle(.secondary)
+                        if !model.compatibilityWarning.isEmpty { Text(model.compatibilityWarning).font(.system(size:10)).foregroundStyle(.orange).textSelection(.enabled) }}
                     Divider()
                     Toggle("接管当前网络的系统代理",isOn:$model.useSystemProxy).toggleStyle(.switch).font(.system(size:11)).disabled(model.busy||model.isConnected)
                     Text("仅代理遵循系统代理设置的应用，不是全设备 TUN VPN。接管时 macOS 可能要求管理员授权。").font(.system(size:9)).foregroundStyle(.secondary).lineSpacing(3)

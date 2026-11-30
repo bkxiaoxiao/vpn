@@ -27,6 +27,7 @@ import Combine
     var poolName: String { resourcePools.first { $0.id == selectedPoolID }?.name ?? "" }
     @Published var localPort=0
     @Published var metering=""
+    @Published private(set) var compatibilityWarning=""
     @Published var needsRecovery=false
     @Published var lastSync:Date?
     @Published var latency=RouteLatencySnapshot()
@@ -35,7 +36,7 @@ import Combine
     private var sessionExpires:Date?
     private var policy:Policy?
     private var api:EnterpriseAPI?
-    private let browserLogin=BrowserLogin(opener: { NSWorkspace.shared.open($0) })
+    private let browserLogin:BrowserLogin
     private var maintenance:Task<Void,Never>?
     private var latencyTask:Task<Void,Never>?
     private var latencyProbe: ProxyEngine?
@@ -44,16 +45,17 @@ import Combine
     private let engine:ProxyEngine
     private let proxy:SystemProxy
     private let installationId:String
-    override init(){
-        let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("RelayEnterprise",isDirectory:true)
+    override convenience init(){ self.init(directory:nil) }
+    init(directory:URL?,coreURL:URL?=Bundle.main.url(forResource:"sing-box",withExtension:nil),watcherURL:URL?=Bundle.main.url(forResource:"core-watchdog",withExtension:"sh"),opener:@escaping(URL)->Bool = { NSWorkspace.shared.open($0) }) {
+        let base=directory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("RelayEnterprise",isDirectory:true)
         try? FileManager.default.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        self.engine=ProxyEngine(directory:base);self.proxy=SystemProxy(directory:base)
-        let identifier=UserDefaults.standard.string(forKey:"RelayInstallationId") ?? UUID().uuidString
-        self.installationId=identifier;UserDefaults.standard.set(identifier,forKey:"RelayInstallationId")
+        self.engine=ProxyEngine(directory:base,coreURL:coreURL,watcherURL:watcherURL);self.proxy=SystemProxy(directory:base);self.browserLogin=BrowserLogin(opener:opener)
+        let identifier=directory == nil ? (UserDefaults.standard.string(forKey:"RelayInstallationId") ?? UUID().uuidString) : UUID().uuidString
+        self.installationId=identifier;if directory == nil {UserDefaults.standard.set(identifier,forKey:"RelayInstallationId")}
         super.init();needsRecovery=proxy.needsRecovery
-        do { appRouting = try AppRoutingSettings.load() } catch { appRoutingError = "无法读取应用分流设置，请重新选择并保存后连接。" }
+        if directory == nil { do { appRouting = try AppRoutingSettings.load() } catch { appRoutingError = "无法读取应用分流设置，请重新选择并保存后连接。" } }
         if needsRecovery {message="发现上次的代理恢复记录，请先恢复网络代理，再登录连接。"}
-        engine.onExit={ [weak self] in guard let self,self.isConnected else{return};self.forceLock("代理核心已停止，请重新登录后连接。") }
+        engine.onExit={ [weak self] in guard let self,self.isConnected else{return};self.disconnect();self.message="代理核心已停止，登录仍有效，请重新连接。" }
     }
     private func base64url(_ data:Data)->String {data.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")}
     func login() async {
@@ -77,7 +79,7 @@ import Combine
             message="飞书登录成功，正在同步企业配置…"
             try await synchronize(epoch:epoch)
             if generation==epoch {beginMaintenance()}
-        } catch {if generation==epoch{if waitForPolicy(error){beginMaintenance()}else{forceLock(friendly(error))}}}
+        } catch {if generation==epoch{handleFailure(error);if isAuthenticated{beginMaintenance()}}}
     }
     func reopenLogin(){
         guard waitingForBrowser else{return}
@@ -90,11 +92,14 @@ import Combine
     }
     func sync() async {
         guard isAuthenticated,!busy else{return};let epoch=generation;busy=true;defer{if generation==epoch{busy=false}}
-        do {try await synchronize(epoch:epoch)}catch {if generation==epoch,!waitForPolicy(error){forceLock(friendly(error))}}
+        do {try await synchronize(epoch:epoch)}catch {if generation==epoch{handleFailure(error)}}
     }
     private func authorize() async throws -> (EnterpriseAPI,String){
-        guard isAuthenticated,let token,let api,let expires=sessionExpires,expires>Date() else {throw RelayFailure("请重新通过飞书登录",status:401)}
-        let status=try await api.status(token:token);guard status.authentication=="feishu",let serverExpiry=Policy.date(status.expiresAt),serverExpiry>Date() else{throw RelayFailure("飞书认证已失效",status:403)}
+        guard isAuthenticated,let token,let api else {throw RelayFailure("请重新通过飞书登录",status:401,serverRejectedAuthentication:true)}
+        let epoch=generation
+        let status=try await api.status(token:token);guard generation==epoch else{throw CancellationError()}
+        guard status.authentication=="feishu",let serverExpiry=Policy.date(status.expiresAt),serverExpiry>Date() else{throw RelayFailure("服务返回的会话信息无效，请重试")}
+        sessionExpires=serverExpiry
         return (api,token)
     }
     private func synchronize(epoch:UUID) async throws {
@@ -102,7 +107,7 @@ import Combine
         let changed=revision != nil && (revision != next.revision || routes != next.routes)
         if changed && isConnected {disconnect();message="组织配置已更新，连接已断开，请选择线路后重新连接。"}
         if revision != next.revision || routes != next.routes || resourcePools != next.pools {cancelLatency();latency=RouteLatencySnapshot()}
-        policy=next;revision=next.revision;routes=next.routes;metering=next.metering;lastSync=Date()
+        policy=next;revision=next.revision;routes=next.routes;metering=next.metering;compatibilityWarning=next.compatibilityWarning;lastSync=Date()
         if isConnected {try engine.renewAuthorization(next)}
         resourcePools = next.pools
         if !resourcePools.contains(where: { $0.id == selectedPoolID }) { selectedPoolID = resourcePools[0].id }
@@ -130,7 +135,7 @@ import Combine
             guard generation==epoch else{return}
             message=useSystemProxy ? "已连接。当前活动网络的系统代理已接管。":"已连接本地代理。请将测试应用代理设为 127.0.0.1:\(localPort)。"
             refreshLatenciesIfNeeded()
-        } catch {if generation==epoch,!waitForPolicy(error){forceLock(friendly(error))}}
+        } catch {if generation==epoch{disconnect();handleFailure(error)}}
     }
     func chooseRoute(_ route:String) async {
         guard isAuthenticated,!busy,visibleRoutes.contains(route),route != selectedRoute else{return}
@@ -141,7 +146,7 @@ import Combine
             guard generation==epoch else{return}
             guard visibleRoutes.contains(route) else{message="该线路授权已更新，请重新选择。";return}
             guard isConnected else{selectedRoute=route;message="配置已更新，线路已选择，请重新连接。";return}
-        } catch {if generation==epoch,!waitForPolicy(error){forceLock(friendly(error))};return}
+        } catch {if generation==epoch{handleFailure(error)};return}
         do {
             try await engine.select(route)
             guard generation==epoch,isConnected else{return}
@@ -177,7 +182,7 @@ import Combine
             guard selectedPoolID == poolID else { message = "资源池已更新，请重新选择后测速。"; return }
             refreshLatenciesIfNeeded(force: true)
         } catch {
-            if generation == epoch { busy = false; if !waitForPolicy(error) { forceLock(friendly(error)) } }
+            if generation == epoch { busy = false; handleFailure(error) }
         }
         if generation == epoch { busy = false }
     }
@@ -247,15 +252,25 @@ import Combine
         if let oldAPI,let oldToken{Task{_ = try? await oldAPI.request("/api/client/logout",method:"POST",token:oldToken,body:[:])}}
     }
     private func forceLock(_ reason:String){
+        compatibilityWarning=""
         generation=UUID();maintenance?.cancel();maintenance=nil;browserLogin.cancel();waitingForBrowser=false
         token=nil;sessionExpires=nil;api=nil;policy=nil;isAuthenticated=false;displayName="未登录";revision=nil;routes=[];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=nil;busy=false;latency=RouteLatencySnapshot()
         disconnect();message=needsRecovery ? reason+" 请恢复网络代理。":reason
     }
     private func waitForPolicy(_ error:Error)->Bool {
         guard isAuthenticated,let failure=error as? RelayFailure,failure.isPolicyUnavailable else{return false}
+        compatibilityWarning=""
         disconnect();policy=nil;revision=nil;routes=[];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=Date();latency=RouteLatencySnapshot()
         message="飞书登录成功。\(failure.message)，请管理员分配并发布线路后同步配置。"
         return true
+    }
+    private func handleFailure(_ error:Error) {
+        if waitForPolicy(error) { return }
+        if !isAuthenticated || (error as? RelayFailure)?.mustEndSession == true { forceLock(friendly(error)); return }
+        // Local core/proxy failures and temporary service errors do not revoke
+        // Feishu identity. An expired policy stops traffic, not the login UI.
+        if let p=policy,p.expires<=Date() { disconnect() }
+        message=friendly(error)+" 登录已保留，可直接重试。"
     }
     private func beginMaintenance(){
         maintenance?.cancel();maintenance=Task{[weak self] in
@@ -266,10 +281,9 @@ import Combine
                 do{
                     _ = try await self.authorize()
                     guard self.generation==epoch else{return}
-                    if let p=self.policy,p.expires<=Date(){throw RelayFailure("配置授权已过期，请重新登录",status:403)}
-                    if !self.busy,let last=self.lastSync,Date().timeIntervalSince(last)>300 {try await self.synchronize(epoch:epoch)}
+                    if !self.busy,(self.lastSync == nil || Date().timeIntervalSince(self.lastSync!)>300 || (self.policy?.expires ?? .distantFuture)<=Date()) {try await self.synchronize(epoch:epoch)}
                     if !self.busy {self.refreshLatenciesIfNeeded()}
-                }catch{if self.generation==epoch{if !self.waitForPolicy(error){self.forceLock("无法确认飞书授权，已停止代理。"+self.friendly(error));return}}else{return}}
+                }catch{if self.generation==epoch{self.handleFailure(error);if !self.isAuthenticated{return}}else{return}}
             }
         }
     }
@@ -278,5 +292,9 @@ import Combine
         if error is URLError{return "无法连接企业服务，请检查服务地址和网络。"}
         return "操作未完成，请重试或联系管理员。"
     }
-    func shutdown(){generation=UUID();maintenance?.cancel();browserLogin.cancel();token=nil;policy=nil;disconnect()}
+    func shutdown() async {
+        let oldAPI=api,oldToken=token
+        forceLock("客户端已退出。")
+        if let oldAPI,let oldToken { _ = try? await oldAPI.request("/api/client/logout",method:"POST",token:oldToken,body:[:],timeout:3) }
+    }
 }

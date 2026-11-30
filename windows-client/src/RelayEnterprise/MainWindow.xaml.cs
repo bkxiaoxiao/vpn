@@ -13,7 +13,12 @@ public partial class MainWindow : Window
         Model = new(action => Dispatcher.BeginInvoke(action));
         InitializeComponent(); DataContext = Model;
         timer.Tick += async (_, _) => await Model.Maintain(); timer.Start();
-        Closed += (_, _) => { timer.Stop(); Model.Shutdown(); Application.Current.Shutdown(); };
+        bool closing = false;
+        Closing += async (_, e) => {
+            if (closing) return;
+            e.Cancel = true; closing = true; timer.Stop();
+            await Model.Logout(); Model.Shutdown(); Application.Current.Shutdown();
+        };
     }
     async void Login(object sender, RoutedEventArgs e) { if (Model.WaitingBrowser) Model.Reopen(); else await Model.Login(); }
     void CancelLogin(object sender, RoutedEventArgs e) => Model.CancelLogin();

@@ -77,7 +77,7 @@ function nodeTable(nodes, resourceId) {
     const pools = state.pools.filter((p) => Array.isArray(p.nodeSelections)
       ? p.nodeSelections.some((s) => s.resourceId === resourceId && s.nodeIds.includes(n.id))
       : p.sourceIds.includes(resourceId));
-    return `<tr><td><strong>${esc(n.name)}</strong></td><td>${esc(n.protocol)}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td></tr>`;
+    return `<tr><td><strong>${esc(n.name)}</strong>${n.compatibilityIssue ? `<br><small>${esc(n.compatibilityIssue)}</small>` : ''}</td><td>${esc(n.protocol)}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td></tr>`;
   }));
 }
 resourcesTable = function (rows) {
@@ -99,7 +99,7 @@ editPool = function (p) {
     ${stale ? `<p class="form-hint">有 ${stale} 个已选节点被上游移除或更换；本次保存将移除失效选择。</p>` : ""}
     <label class="field"><span>搜索节点、服务器或订阅</span><input id="pool-node-search" type="search" placeholder="输入关键词筛选"></label>
     <div class="node-picker">${state.resources.map((r) => `<section class="node-source"><div class="node-source-title"><b>${esc(r.name)} · ${esc(r.vendor)}</b><span><button type="button" class="text-link" data-source-select="${r.id}">全选可见</button> <button type="button" class="text-link" data-source-clear="${r.id}">清空可见</button></span></div>
-      ${(r.nodeDetails || []).map((n) => `<label class="node-choice" data-node-search="${esc([r.name, r.vendor, n.name, n.protocol, n.server, n.port].join(" ").toLowerCase())}"><input type="checkbox" name="nodeKeys" value="${r.id}:${n.id}" data-node-source="${r.id}" ${selected.has(r.id + ":" + n.id) ? "checked" : ""}><span><strong>${esc(n.name)}</strong><small>${esc(n.protocol)} · ${esc(n.server)}:${n.port}</small></span></label>`).join("")}</section>`).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p>`,
+      ${(r.nodeDetails || []).map((n) => `<label class="node-choice" data-node-search="${esc([r.name, r.vendor, n.name, n.protocol, n.server, n.port].join(" ").toLowerCase())}"><input type="checkbox" name="nodeKeys" value="${r.id}:${n.id}" data-node-source="${r.id}" ${selected.has(r.id + ":" + n.id) ? "checked" : ""}><span><strong>${esc(n.name)}</strong><small>${esc(n.protocol)} · ${esc(n.server)}:${n.port}${n.compatibilityIssue ? ' · ' + esc(n.compatibilityIssue) : ''}</small></span></label>`).join("")}</section>`).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p>`,
     "保存资源池", (d) => {
       const nodeSelections = state.resources.map((r) => ({ resourceId: r.id, nodeIds: d.getAll("nodeKeys").filter((key) => key.startsWith(r.id + ":")).map((key) => key.slice(r.id.length + 1)) })).filter((s) => s.nodeIds.length);
       return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), nodeSelections }, "资源池已保存；请发布新版本使节点选择生效");

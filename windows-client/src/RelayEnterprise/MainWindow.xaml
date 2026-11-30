@@ -20,6 +20,7 @@
      <TextBlock Text="{Binding ActiveRouteLabel}" TextWrapping="Wrap" FontSize="11" Foreground="#8C9991" Margin="0,10,0,0"/>
      <TextBlock Text="{Binding LatencyLabel}" FontSize="11" Foreground="#8C9991" Margin="0,10,0,7"/>
      <TextBlock Text="{Binding MeteringLabel}" FontSize="11" Foreground="#8C9991" Margin="0,0,0,10"/>
+     <TextBlock Text="{Binding CompatibilityWarning}" FontSize="11" Foreground="#B47828" TextWrapping="Wrap" Margin="0,0,0,10"/>
     </StackPanel>
     <Separator Margin="0,10,0,15" Background="#DBE4DE"/>
     <CheckBox Content="接管当前用户的系统代理" IsChecked="{Binding UseSystemProxy}" IsEnabled="{Binding CanEditProxy}" FontSize="13"/>

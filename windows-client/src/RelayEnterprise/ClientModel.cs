@@ -57,6 +57,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public string RevisionLabel => policy is null ? "" : $"配置 v{policy.Revision}";
     public string LatencyLabel => MeasuringLatency ? "正在检测线路延迟…" : SelectedPool is { } pool && poolLatency.TryGetValue(pool.Id, out var at) ? $"延迟更新于 {at.ToLocalTime():HH:mm} · 每小时更新" : "可手动检测当前资源池，连接后每小时更新";
     public string MeteringLabel => policy?.Metering == "gateway" ? "企业网关计量模式" : "外购节点直连 · 不包含企业网关用量统计";
+    public string CompatibilityWarning => policy?.CompatibilityWarning ?? "";
     public string PortLabel => IsConnected ? $"本地代理 127.0.0.1:{core.Port} · 每 30 秒校验授权" : "";
     public bool HasRoutes => IsAuthenticated && Routes.Count > 0;
     public bool EmptyRoutes => !HasRoutes;
@@ -76,7 +77,7 @@ public sealed class ClientModel : INotifyPropertyChanged
         try { System.IO.File.Delete(System.IO.Path.Combine(LocalStorage.DirectoryPath, "core-run.json")); } catch { }
         core = new(LocalStorage.DirectoryPath); proxy = new(LocalStorage.DirectoryPath);
         browser = new(uri => { try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); return true; } catch { return false; } });
-        core.UnexpectedExit += () => { var run = core.RunId; dispatch(() => { if (IsConnected && core.RunId == run) Lock("代理核心已停止，请重新登录后连接。"); }); };
+        core.UnexpectedExit += () => { var run = core.RunId; dispatch(() => { if (IsConnected && core.RunId == run) { Disconnect(); Say("代理核心已停止，登录仍有效，请重新连接。"); } }); };
         if (proxy.NeedsRecovery) Message = "发现上次的代理恢复记录，请先恢复系统代理，再连接。";
     }
     void Changed() => PropertyChanged?.Invoke(this, new(string.Empty));
@@ -108,7 +109,7 @@ public sealed class ClientModel : INotifyPropertyChanged
             Say("飞书登录成功，正在同步企业配置…");
             await Synchronize(epoch, cancellation.Token);
         }
-        catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); }
+        catch (Exception error) { if (generation == epoch) HandleFailure(error); }
         finally
         {
             if (!ReferenceEquals(api, service)) service?.Dispose();
@@ -118,9 +119,12 @@ public sealed class ClientModel : INotifyPropertyChanged
     }
     async Task<(EnterpriseApi Api, string Token)> Authorize(CancellationToken cancellation)
     {
-        if (!IsAuthenticated || token is null || api is null || sessionExpires <= DateTimeOffset.UtcNow) throw new ClientFailure("请重新通过飞书登录。", 401);
+        if (!IsAuthenticated || token is null || api is null) throw new ClientFailure("请重新通过飞书登录。", 401, true);
+        var epoch = generation;
         var service = api; var bearer = token; var status = await service.Status(bearer, cancellation);
-        if (status.Authentication != "feishu" || !DateTimeOffset.TryParse(status.ExpiresAt, out var expires) || expires <= DateTimeOffset.UtcNow) throw new ClientFailure("飞书认证已失效。", 403);
+        if (generation != epoch) throw new OperationCanceledException();
+        if (status.Authentication != "feishu" || !DateTimeOffset.TryParse(status.ExpiresAt, out var expires) || expires <= DateTimeOffset.UtcNow) throw new ClientFailure("服务返回的会话信息无效，请重试。");
+        sessionExpires = expires;
         return (service, bearer);
     }
     async Task Synchronize(Guid epoch, CancellationToken cancellation)
@@ -148,7 +152,7 @@ public sealed class ClientModel : INotifyPropertyChanged
         if (!CanSync) return;
         var epoch = generation; using var cancellation = new CancellationTokenSource(); action = cancellation; Busy = true; Changed();
         try { await Synchronize(epoch, cancellation.Token); }
-        catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); }
+        catch (Exception error) { if (generation == epoch) HandleFailure(error); }
         finally { if (ReferenceEquals(action, cancellation)) action = null; if (generation == epoch) { Busy = false; Changed(); } }
     }
     public async Task Connect()
@@ -174,7 +178,7 @@ public sealed class ClientModel : INotifyPropertyChanged
             Say(UseSystemProxy ? "已连接。当前用户的系统代理已接管。" : $"已连接本地代理 127.0.0.1:{core.Port}。");
             StartProbesIfDue();
         }
-        catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); }
+        catch (Exception error) { if (generation == epoch) { Disconnect(); HandleFailure(error); } }
         finally { if (ReferenceEquals(action, cancellation)) action = null; if (generation == epoch) { Busy = false; Changed(); } }
     }
     public async Task ChooseRoute()
@@ -185,7 +189,7 @@ public sealed class ClientModel : INotifyPropertyChanged
         try
         {
             try { await Synchronize(epoch, cancellation.Token); }
-            catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); return; }
+            catch (Exception error) { if (generation == epoch) HandleFailure(error); return; }
             if (generation != epoch) return;
             if (!Routes.Any(r => r.Tag == desired)) { Say("该线路授权已更新，请重新选择。"); return; }
             if (!IsConnected) { SelectedRoute = Routes.First(r => r.Tag == desired); Say("配置已更新，请重新连接。"); return; }
@@ -239,7 +243,7 @@ public sealed class ClientModel : INotifyPropertyChanged
             Busy = false; Changed();
             if (selectedPool?.Id != requestedPool) { Say("资源池已更新，请重新选择后测速。"); return; }
             StartProbesIfDue(true);
-        } catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); }
+        } catch (Exception error) { if (generation == epoch) HandleFailure(error); }
         finally { if (ReferenceEquals(action, cancellation)) action = null; if (generation == epoch) { Busy = false; Changed(); } }
     }
     void StartProbesIfDue(bool force = false)
@@ -297,11 +301,11 @@ public sealed class ClientModel : INotifyPropertyChanged
         {
             await Authorize(CancellationToken.None);
             if (generation != epoch) return;
-            if ((IsConnected && !core.Running) || policy?.Expires <= DateTimeOffset.UtcNow) throw new ClientFailure("连接或配置授权已失效，请重新登录。", 403);
-            if (!Busy && lastSync is { } at && DateTimeOffset.UtcNow - at > TimeSpan.FromMinutes(5)) await Synchronize(epoch, CancellationToken.None);
+            if (IsConnected && !core.Running) { Disconnect(); Say("代理核心已停止，登录仍有效，请重新连接。"); }
+            if (!Busy && (lastSync is null || DateTimeOffset.UtcNow - lastSync > TimeSpan.FromMinutes(5) || policy?.Expires <= DateTimeOffset.UtcNow)) await Synchronize(epoch, CancellationToken.None);
             if (!Busy) StartProbesIfDue();
         }
-        catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock("无法确认飞书授权，已停止代理。" + Friendly(error)); }
+        catch (Exception error) { if (generation == epoch) HandleFailure(error); }
         finally { maintenanceRunning = false; }
     }
     public void Disconnect()
@@ -322,6 +326,13 @@ public sealed class ClientModel : INotifyPropertyChanged
         Disconnect(); policy = null; Routes.Clear(); allRouteViews.Clear(); ResourcePools = []; selectedPool = null; SelectedRoute = null; poolLatency.Clear(); lastSync = DateTimeOffset.UtcNow;
         Say("飞书登录成功。" + error.Message + " 请管理员分配并发布线路后同步配置。"); return true;
     }
+    void HandleFailure(Exception error)
+    {
+        if (WaitForPolicy(error)) return;
+        if (!IsAuthenticated || error is ClientFailure { MustEndSession: true }) { Lock(Friendly(error)); return; }
+        if (policy?.Expires <= DateTimeOffset.UtcNow) Disconnect();
+        Say(Friendly(error) + " 登录已保留，可直接重试。");
+    }
     void Lock(string reason)
     {
         generation = Guid.NewGuid(); action?.Cancel(); browser.Cancel();
@@ -334,7 +345,8 @@ public sealed class ClientModel : INotifyPropertyChanged
         var service = api; var bearer = token; api = null; Lock("已退出飞书登录，配置已清理。");
         if (service is not null)
         {
-            try { if (bearer is not null) await service.Request("/api/client/logout", bearer, new { }); } catch { } finally { service.Dispose(); }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try { if (bearer is not null) await service.Request("/api/client/logout", bearer, new { }, timeout.Token); } catch { } finally { service.Dispose(); }
         }
     }
     public void Shutdown() { Lock("客户端已退出。"); core.Dispose(); }

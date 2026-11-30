@@ -4,9 +4,11 @@ import CryptoKit
 struct RelayFailure: LocalizedError {
     let message: String
     let status: Int
-    init(_ message: String, status: Int = 0) { self.message = message; self.status = status }
+    let serverRejectedAuthentication: Bool
+    init(_ message: String, status: Int = 0, serverRejectedAuthentication: Bool = false) { self.message = message; self.status = status; self.serverRejectedAuthentication = serverRejectedAuthentication }
     var errorDescription: String? { message }
     var isPolicyUnavailable: Bool { status == 409 || (status == 403 && message == "没有获授权的已发布节点") }
+    var mustEndSession: Bool { serverRejectedAuthentication && !isPolicyUnavailable }
 }
 struct AuthStart: Decodable { let authorizationURL: String; let transactionId: String }
 struct AuthResult: Decodable { let token: String; let deviceId: String; let name: String; let authentication: String; let expiresAt: String }
@@ -23,6 +25,7 @@ struct Policy {
     let routes: [String]
     let metering: String
     let pools: [ResourcePool]
+    let compatibilityWarning: String
     init(data: Data) throws {
         guard let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               j["authentication"] as? String == "feishu", let revision = j["revision"] as? Int,
@@ -48,6 +51,8 @@ struct Policy {
             guard Set(parsed.flatMap(\.routes)) == Set(routes) else { throw RelayFailure("资源池线路信息不完整，请重新同步") }
             self.pools = parsed
         } else { self.pools = [ResourcePool(id: "legacy", name: "全部已授权线路（服务端未分组）", routes: routes)] }
+        let excluded = j["excludedRoutes"] as? [[String: Any]] ?? []
+        self.compatibilityWarning = excluded.isEmpty ? "" : "\(excluded.count) 条 SOCKS+TLS 线路与当前核心不兼容，已排除；请管理员更换协议。"
         self.revision = revision; self.expires = expires; self.config = config; self.routes = routes; self.metering = j["metering"] as? String ?? "unmetered"
     }
     static func date(_ value: String) -> Date? {
@@ -72,16 +77,16 @@ struct EnterpriseAPI {
         c.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0, "ProxyAutoConfigEnable": 0]
         self.session = URLSession(configuration: c)
     }
-    func request(_ path: String, method: String = "GET", token: String? = nil, body: [String: Any]? = nil) async throws -> Data {
+    func request(_ path: String, method: String = "GET", token: String? = nil, body: [String: Any]? = nil, timeout: TimeInterval = 20) async throws -> Data {
         guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw RelayFailure("服务地址无效") }
-        var r = URLRequest(url: url); r.httpMethod = method
+        var r = URLRequest(url: url); r.httpMethod = method; r.timeoutInterval = timeout
         if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body { r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.httpBody = try JSONSerialization.data(withJSONObject: body) }
         let (data, response) = try await session.data(for: r)
         guard let http = response as? HTTPURLResponse else { throw RelayFailure("服务响应无效") }
         guard (200..<300).contains(http.statusCode) else {
             let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            throw RelayFailure(j?["error"] as? String ?? "服务请求失败，请检查服务地址", status: http.statusCode)
+            throw RelayFailure(j?["error"] as? String ?? "服务请求失败，请检查服务地址", status: http.statusCode, serverRejectedAuthentication: [401, 403].contains(http.statusCode))
         }
         return data
     }
@@ -96,7 +101,7 @@ struct EnterpriseAPI {
         guard result.authentication == "feishu", let expires = Policy.date(result.expiresAt), expires > Date() else { throw RelayFailure("飞书登录凭证无效",status:403) }
         return result
     }
-    func status(token: String) async throws -> SessionStatus { try JSONDecoder().decode(SessionStatus.self, from: await request("/api/client/status", token:token)) }
+    func status(token: String) async throws -> SessionStatus { try JSONDecoder().decode(SessionStatus.self, from: await request("/api/client/session/renew", method:"POST", token:token, body:[:])) }
     func policy(token: String) async throws -> Policy { try Policy(data: await request("/api/client/policy", token:token)) }
     func ack(_ policy: Policy, stage: String, token: String) async throws { _ = try await request("/api/client/ack", method:"POST", token:token, body:["revision":policy.revision,"stage":stage]) }
 }

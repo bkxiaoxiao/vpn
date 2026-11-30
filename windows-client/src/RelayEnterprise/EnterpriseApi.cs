@@ -25,7 +25,7 @@ public sealed class EnterpriseApi : IDisposable
         var text = await response.Content.ReadAsStringAsync(cancellation);
         JsonObject? data;
         try { data = JsonNode.Parse(text) as JsonObject; } catch { data = null; }
-        if (!response.IsSuccessStatusCode) throw new ClientFailure(data?["error"]?.GetValue<string>() ?? "企业服务请求失败，请重试。", (int)response.StatusCode);
+        if (!response.IsSuccessStatusCode) throw new ClientFailure(data?["error"]?.GetValue<string>() ?? "企业服务请求失败，请重试。", (int)response.StatusCode, (int)response.StatusCode is 401 or 403);
         return data ?? throw new ClientFailure("企业服务返回了无效数据。");
     }
     public async Task<AuthStart> Start(string challenge, string installationId, CancellationToken cancellation)
@@ -43,7 +43,7 @@ public sealed class EnterpriseApi : IDisposable
         return result;
     }
     public async Task<SessionStatus> Status(string token, CancellationToken cancellation) =>
-        (await Request("/api/client/status", token, cancellation: cancellation)).Deserialize<SessionStatus>(Json) ?? throw new ClientFailure("飞书认证无效。", 403);
+        (await Request("/api/client/session/renew", token, new { }, cancellation)).Deserialize<SessionStatus>(Json) ?? throw new ClientFailure("服务返回的会话信息无效，请重试。");
     public async Task<Policy> Policy(string token, CancellationToken cancellation) => new(await Request("/api/client/policy", token, cancellation: cancellation));
     public Task<JsonObject> Ack(Policy policy, string stage, string token, CancellationToken cancellation) => Request("/api/client/ack", token, new { revision = policy.Revision, stage }, cancellation);
     public void Dispose() => client.Dispose();

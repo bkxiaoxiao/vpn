@@ -4,6 +4,7 @@ import net from "node:net";
 import { parseDocument } from "yaml";
 import { createHash } from "node:crypto";
 import { fail } from "./security.mjs";
+import { clientCompatibility } from "./client-compatibility.mjs";
 
 export function isPublicIp(ip) {
   const x = ip.toLowerCase();
@@ -195,6 +196,7 @@ export function parseNodes(content) {
     }
   }
   nodes = nodes.filter((n) => n && supported.has(n.type));
+  if (nodes.some(clientCompatibility)) warnings.push("含 SOCKS+TLS 节点：当前客户端核心不支持，配置下发时会明确排除；请供应商提供其他协议");
   if (!nodes.length) fail("没有可用节点：支持 Clash、sing-box 和常用节点链接");
   if (nodes.length > 2000) fail("单个资源最多 2000 个节点");
   const seen = new Set();

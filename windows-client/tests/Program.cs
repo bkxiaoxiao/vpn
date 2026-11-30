@@ -48,6 +48,8 @@ static class Tests
         var time = DateTimeOffset.UtcNow;
         Ensure(!ProtocolSecurity.NeedsLatencyRefresh(time, time.AddSeconds(3599)) && ProtocolSecurity.NeedsLatencyRefresh(time, time.AddHours(1)) && ProtocolSecurity.NeedsLatencyRefresh(time, time.AddSeconds(-1)), "Hourly cache");
         Ensure(new ClientFailure("没有获授权的已发布节点", 403).PolicyUnavailable && !new ClientFailure("员工未授权", 403).PolicyUnavailable, "No policy versus revoked access");
+        Ensure(!new ClientFailure("核心校验失败").MustEndSession && !new ClientFailure("配置无效", 403).MustEndSession && !new ClientFailure("暂时不可用", 503).MustEndSession, "Local/transient errors cannot end login");
+        Ensure(new ClientFailure("设备已停用", 403, true).MustEndSession && !new ClientFailure("没有获授权的已发布节点", 403, true).MustEndSession, "Only authoritative rejection ends login");
         await Fails(() => Task.FromResult(Sample(new JsonArray(), time.AddSeconds(-1))), "Expired policy accepted");
         Console.WriteLine("PASS hourly cache and strict policy/authorization boundaries");
 

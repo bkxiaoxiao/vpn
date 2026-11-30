@@ -1,6 +1,7 @@
 import { id, now, hash, text, fail, publicEmployee } from "./security.mjs";
 import { parseNodes, fetchSubscription } from "./subscriptions.mjs";
 import { poolNodes, validateSelections } from "./resource-selection.mjs";
+import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
 
 export class ControlService {
   constructor(db, vault, config, fetcher = fetchSubscription) {
@@ -55,7 +56,7 @@ export class ControlService {
       ...r,
       nodes: r.nodeCount,
       nodeDetails: this.vault.open(encrypted).nodes.map(
-        ({ id, name, protocol, server, port }) => ({ id, name, protocol, server, port }),
+        ({ id, name, protocol, server, port, outbound }) => ({ id, name, protocol, server, port, compatibilityIssue: clientCompatibility(outbound) }),
       ),
       updated: r.updatedAt || "尚未同步",
     }));
@@ -450,9 +451,33 @@ export class ControlService {
     if (
       session.authMethod !== "feishu" ||
       !Number.isFinite(session.feishuAt) ||
-      Date.now() - session.feishuAt > 8 * 3600_000
+      session.feishuAt <= 0 || session.feishuAt > Date.now() + 60000 ||
+      (session.deviceId ? session.expires <= Date.now() : Date.now() - session.feishuAt > 8 * 3600_000)
     )
       fail("必须先通过飞书登录", 403);
+  }
+  async renewClientSession(session) {
+    this.requireFeishu(session);
+    if (!session.deviceId) fail("需要设备令牌", 403);
+    return this.db.tx(async (t) => {
+      // Re-read under the same transaction as the renewal: logout/revocation must
+      // never be undone by a heartbeat that started before it.
+      const current = await t.get("sessions", session.id);
+      if (!current || current.expires <= Date.now()) fail("会话已失效，请重新登录", 401);
+      this.requireFeishu(current);
+      const employee = await t.get("employees", current.employeeId);
+      const device = await t.get("devices", current.deviceId);
+      if (!employee?.enabled || (employee.directoryState && employee.directoryState !== "active")) fail("员工已停用或未授权", 403);
+      if (!device || device.revokedAt || device.employeeId !== employee.id) fail("设备已停用", 403);
+      // The original Feishu authentication time is retained. Only a live,
+      // server-validated device session gets a sliding eight-hour lease.
+      if (current.expires - Date.now() < 7 * 3600_000) {
+        current.expires = Date.now() + 8 * 3600_000;
+        await t.put("sessions", current.id, current);
+      }
+      return { authentication: "feishu", name: employee.name,
+        expiresAt: new Date(current.expires).toISOString(), deviceId: device.id };
+    });
   }
   async clientPolicy(session) {
     this.requireFeishu(session);
@@ -484,10 +509,11 @@ export class ControlService {
           },
         ];
       } else
-        outbounds = nodes.map((n) => ({
-          ...n.outbound,
+        outbounds = nodes.filter((n) => !clientCompatibility(n.outbound)).map((n) => ({
+          ...clientOutbound(n.outbound),
           tag: `${n.name} · ${n.id}`,
         }));
+      if (!outbounds.length) fail("已分配线路均与客户端核心不兼容，请管理员更换协议后发布", 409);
       await t.put("devices", d.id, { ...d, lastSeen: now() });
       const tags = outbounds.map((o) => o.tag);
       return {
@@ -495,10 +521,13 @@ export class ControlService {
         authentication: "feishu",
         deviceId: d.id,
         metering: settings.deliveryMode === "gateway" ? "gateway" : "unmetered",
+        excludedRoutes: settings.deliveryMode === "gateway" ? [] : nodes
+          .filter((n) => clientCompatibility(n.outbound))
+          .map((n) => ({ name: n.name, reason: clientCompatibility(n.outbound) })),
         resourcePools: settings.deliveryMode === "gateway"
           ? [{ id: "gateway", name: "企业计量网关（上游由网关管理）", routes: tags }]
           : pools.map((p) => ({ id: p.id, name: p.name,
-              routes: [...new Set(p.nodes.map((n) => `${n.name} · ${n.id}`))] })),
+              routes: [...new Set(p.nodes.filter((n) => !clientCompatibility(n.outbound)).map((n) => `${n.name} · ${n.id}`))] })).filter((p) => p.routes.length),
         expiresAt: new Date(
           Date.now() + settings.grace * 3600_000,
         ).toISOString(),
@@ -535,13 +564,15 @@ export class ControlService {
           throw e;
         }
         revision = assigned.revision;
+        const compatibleNodes = assigned.nodes.filter((n) => !clientCompatibility(n.outbound));
+        if (!compatibleNodes.length) continue;
         users.push({
           username: d.credentialId,
           password: this.vault.open(d.password),
         });
-        const tags = assigned.nodes.map((n) => {
+        const tags = compatibleNodes.map((n) => {
           const tag = `n-${d.id}-${n.id}`;
-          outbounds.push({ ...n.outbound, tag });
+          outbounds.push({ ...clientOutbound(n.outbound), tag });
           return tag;
         });
         const group = `device-${d.id}`;

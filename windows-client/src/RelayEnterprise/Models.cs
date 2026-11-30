@@ -6,10 +6,11 @@ using System.Text.Json.Nodes;
 
 namespace RelayEnterprise;
 
-public sealed class ClientFailure(string message, int status = 0) : Exception(message)
+public sealed class ClientFailure(string message, int status = 0, bool serverRejectedAuthentication = false) : Exception(message)
 {
     public int Status { get; } = status;
     public bool PolicyUnavailable => Status == 409 || (Status == 403 && Message == "没有获授权的已发布节点");
+    public bool MustEndSession => serverRejectedAuthentication && !PolicyUnavailable;
 }
 public sealed record AuthStart(string AuthorizationURL, string TransactionId);
 public sealed record AuthResult(string Token, string DeviceId, string Name, string Authentication, string ExpiresAt);
@@ -24,6 +25,7 @@ public sealed class Policy
     public IReadOnlyList<string> Routes { get; }
     public string Metering { get; }
     public IReadOnlyList<ResourcePool> Pools { get; }
+    public string CompatibilityWarning { get; }
     public Policy(JsonObject data)
     {
         if (data["authentication"]?.GetValue<string>() != "feishu" || data["revision"] is not JsonValue revision ||
@@ -38,6 +40,8 @@ public sealed class Policy
             throw new ClientFailure("管理员尚未分配可用线路", 409);
         Revision = number; Expires = expires; Outbounds = (JsonArray)outbounds.DeepClone(); Routes = routes;
         Metering = data["metering"]?.GetValue<string>() ?? "unmetered";
+        var excludedCount = (data["excludedRoutes"] as JsonArray)?.Count ?? 0;
+        CompatibilityWarning = excludedCount == 0 ? "" : $"{excludedCount} 条 SOCKS+TLS 线路与当前核心不兼容，已排除；请管理员更换协议。";
         if (data.ContainsKey("resourcePools"))
         {
             if (data["resourcePools"] is not JsonArray list || list.Count == 0) throw new ClientFailure("资源池信息无效，请重新同步。");

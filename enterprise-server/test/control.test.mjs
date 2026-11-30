@@ -516,3 +516,31 @@ test("identical nodes from multiple subscriptions do not produce duplicate outbo
   const gatewayTags = config.outbounds.map((o) => o.tag);
   assert.equal(new Set(gatewayTags).size, gatewayTags.length);
 });
+test("SOCKS TLS incompatibility is explicit, preserves encryption and cannot break other published routes", async (t) => {
+  const { s, db, r, p, e, d } = await fixture(t);
+  const mixed = await s.addResource({ name: "mixed", vendor: "test", content: JSON.stringify({ outbounds: [
+    { type: "socks", tag: "TLS SOCKS", server: "edge.example.com", server_port: 443, tls: { enabled: true, server_name: "edge.example.com" } },
+    { type: "socks", tag: "plain SOCKS", server: "edge.example.com", server_port: 1080, tls: { enabled: false } },
+    { type: "http", tag: "HTTPS", server: "edge.example.com", server_port: 443, tls: { enabled: true } },
+  ] }) }, "test");
+  assert.ok(mixed.warnings.some(w => w.includes("SOCKS+TLS")));
+  await s.pool({ ...p, sourceIds: [r.id, mixed.id] }, p.id, "test");
+  await s.publish({ note: "mixed protocols" }, "test");
+  const original = await db.list("releases");
+  const policy = await s.clientPolicy({ deviceId: d.id, employeeId: e.id, authMethod: "feishu", feishuAt: Date.now() });
+  assert.equal(policy.excludedRoutes.length, 1);
+  assert.equal(policy.excludedRoutes[0].name, "TLS SOCKS");
+  const routes = policy.config.outbounds.filter(o => o.type !== "selector");
+  assert.equal(routes.length, 3);
+  assert.ok(!routes.find(o => o.type === "socks").tls);
+  assert.equal(routes.find(o => o.type === "http").tls.enabled, true);
+  assert.equal(policy.resourcePools[0].routes.length, 3);
+  assert.deepEqual(await db.list("releases"), original);
+  const stored = s.vault.open((await db.get("resources", mixed.id)).encrypted);
+  assert.equal(stored.nodes.find(n => n.name === "TLS SOCKS").outbound.tls.enabled, true);
+  const publicMixed = (await s.bootstrap()).resources.find(x => x.id === mixed.id);
+  assert.ok(publicMixed.nodeDetails.find(n => n.name === "TLS SOCKS").compatibilityIssue);
+  await s.pool({ ...p, sourceIds: [mixed.id], nodeSelections: [{ resourceId: mixed.id, nodeIds: [stored.nodes.find(n => n.name === "TLS SOCKS").id] }] }, p.id, "test");
+  await s.publish({ note: "unsupported only" }, "test");
+  await assert.rejects(s.clientPolicy({ deviceId: d.id, authMethod: "feishu", feishuAt: Date.now() }), e => e.status === 409);
+});

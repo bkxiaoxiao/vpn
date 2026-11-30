@@ -249,3 +249,47 @@ test("Windows desktop sessions preserve their platform without weakening Feishu 
   });
   assert.equal(invalid.status, 400);
 });
+test("live desktop sessions renew beyond eight hours, retain Feishu proof, and expire without renewal", async (t) => {
+  const a = await app(t);
+  const login = await (await a.request("/api/desktop/auth/exchange", await begin(a))).json();
+  const session = (await a.db.list("sessions"))[0];
+  const originalProof = Date.now() - 10 * 3600_000;
+  await a.db.tx(tx => tx.put("sessions", session.id, { ...session, feishuAt: originalProof, expires: Date.now() + 60000 }));
+  const renew = await a.request("/api/client/session/renew", {}, login.token);
+  assert.equal(renew.status, 200);
+  assert.ok(Date.parse((await renew.json()).expiresAt) > Date.now() + 7 * 3600_000);
+  const renewed = await a.db.get("sessions", session.id);
+  assert.equal(renewed.feishuAt, originalProof);
+  assert.equal((await a.request("/api/client/policy", undefined, login.token)).status, 200);
+  await a.db.tx(tx => tx.put("sessions", session.id, { ...renewed, expires: Date.now() - 1 }));
+  assert.equal((await a.request("/api/client/session/renew", {}, login.token)).status, 401);
+});
+test("renewal cannot revive logout, device revocation, disabled employees or changed provider", async (t) => {
+  const a = await app(t);
+  const login = async () => (await a.request("/api/desktop/auth/exchange", await begin(a))).json();
+  const first = await login();
+  const stale = (await a.db.list("sessions"))[0];
+  await a.request("/api/client/logout", {}, first.token);
+  await assert.rejects(a.service.renewClientSession(stale), e => e.status === 401);
+  const second = await login();
+  await a.service.revokeDevice(second.deviceId, "test");
+  assert.equal((await a.request("/api/client/session/renew", {}, second.token)).status, 401);
+  const third = await login();
+  const oldProvider = a.auth.feishuConfig.bind(a.auth);
+  a.auth.feishuConfig = async () => ({ ...await oldProvider(), revision: "changed" });
+  assert.equal((await a.request("/api/client/session/renew", {}, third.token)).status, 401);
+  a.auth.feishuConfig = oldProvider;
+  await a.service.employee({ ...a.employee, enabled: false }, a.employee.id, "test");
+  assert.equal((await a.request("/api/client/session/renew", {}, third.token)).status, 401);
+});
+test("renewal rejects admin-provisioned devices and browser sessions", async (t) => {
+  const a = await app(t);
+  const d = await a.service.createDevice(a.employee.id, { name: "device", platform: "macOS" }, "test");
+  assert.equal((await a.request("/api/client/session/renew", {}, d.token)).status, 403);
+  const browser = await a.auth.issue({ role: "employee", employeeId: a.employee.id, authMethod: "feishu", providerRevision: "environment", feishuAt: Date.now() });
+  // The app fixture supplies its provider through the integration service.
+  const record = (await a.db.list("sessions")).find(s => !s.deviceId);
+  const provider = await a.auth.feishuConfig();
+  await a.db.tx(tx => tx.put("sessions", record.id, { ...record, providerRevision: provider.revision }));
+  assert.equal((await a.request("/api/client/session/renew", {}, browser)).status, 403);
+});

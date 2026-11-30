@@ -201,6 +201,8 @@ export async function createControlServer(config, options = {}) {
       }
       if (p.startsWith("/api/client/")) {
         service.requireFeishu(session);
+        if (m === "POST" && p === "/api/client/session/renew")
+          return json(res, 200, await service.renewClientSession(session));
         if (m === "GET" && p === "/api/client/status")
           return json(res, 200, {
             authentication: "feishu",

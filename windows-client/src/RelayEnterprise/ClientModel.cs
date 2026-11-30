@@ -19,7 +19,16 @@ public sealed class ClientModel : INotifyPropertyChanged
     CancellationTokenSource? probes;
     Guid generation = Guid.NewGuid();
     DateTimeOffset? lastSync;
-    DateTimeOffset? lastLatency;
+    readonly Dictionary<string, DateTimeOffset> poolLatency = new(StringComparer.Ordinal);
+    readonly List<RouteView> allRouteViews = [];
+    CoreEngine? latencyProbe;
+    ResourcePool? selectedPool;
+    bool refiltering;
+    public IReadOnlyList<ResourcePool> ResourcePools { get; private set; } = [];
+    public ResourcePool? SelectedPool { get => selectedPool; set { if (!refiltering && value is not null) ChoosePool(value.Id); } }
+    public bool CanPickPool => IsAuthenticated && ResourcePools.Count > 0 && !Busy;
+    public bool CanMeasure => HasRoutes && !Busy && !MeasuringLatency;
+    public string ActiveRouteLabel => IsConnected && activeRoute is not null ? "当前连接：" + activeRoute.Split(" · ")[0] + (SelectedPool?.Routes.Contains(activeRoute) == true ? "" : "（其他资源池；选择下方线路可切换）") : "";
     bool maintenanceRunning;
     bool protocolReady = true;
     string address;
@@ -46,7 +55,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public string SyncStep => policy is not null ? "✓ 同步配置" : "2  同步配置";
     public string ConnectStep => IsConnected ? "✓ 连接使用" : "3  连接使用";
     public string RevisionLabel => policy is null ? "" : $"配置 v{policy.Revision}";
-    public string LatencyLabel => MeasuringLatency ? "正在检测线路延迟…" : lastLatency is { } at ? $"延迟更新于 {at.ToLocalTime():HH:mm} · 每小时更新" : "首次连接后检测延迟，每小时更新";
+    public string LatencyLabel => MeasuringLatency ? "正在检测线路延迟…" : SelectedPool is { } pool && poolLatency.TryGetValue(pool.Id, out var at) ? $"延迟更新于 {at.ToLocalTime():HH:mm} · 每小时更新" : "可手动检测当前资源池，连接后每小时更新";
     public string MeteringLabel => policy?.Metering == "gateway" ? "企业网关计量模式" : "外购节点直连 · 不包含企业网关用量统计";
     public string PortLabel => IsConnected ? $"本地代理 127.0.0.1:{core.Port} · 每 30 秒校验授权" : "";
     public bool HasRoutes => IsAuthenticated && Routes.Count > 0;
@@ -55,7 +64,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public bool CanLogin => protocolReady && !IsAuthenticated && (!Busy || WaitingBrowser);
     public bool CanCancel => Busy && !IsAuthenticated;
     public bool CanSync => IsAuthenticated && !Busy && !IsConnected;
-    public bool CanConnect => IsAuthenticated && policy is not null && !Busy && !IsConnected && !proxy.NeedsRecovery;
+    public bool CanConnect => IsAuthenticated && policy is not null && SelectedRoute is not null && !Busy && !IsConnected && !proxy.NeedsRecovery;
     public bool CanEditAddress => !IsAuthenticated && !Busy;
     public bool CanPickRoute => HasRoutes && !Busy;
     public bool CanEditProxy => !IsConnected && !Busy;
@@ -118,16 +127,18 @@ public sealed class ClientModel : INotifyPropertyChanged
     {
         var (service, bearer) = await Authorize(cancellation); var next = await service.Policy(bearer, cancellation);
         if (generation != epoch) return;
-        var changed = policy?.Revision != next.Revision || !Routes.Select(r => r.Tag).SequenceEqual(next.Routes);
+        var changed = policy is null || policy.Revision != next.Revision || !policy.Routes.SequenceEqual(next.Routes);
+        var poolChanged = !SamePools(ResourcePools, next.Pools);
+        if (changed || poolChanged) { CancelProbes(); poolLatency.Clear(); }
         if (changed)
         {
             if (IsConnected) Disconnect();
-            CancelProbes(); lastLatency = null;
-            var previous = SelectedRoute?.Tag;
-            Routes.Clear(); foreach (var route in next.Routes) Routes.Add(new(route));
-            SelectedRoute = Routes.FirstOrDefault(r => r.Tag == previous) ?? Routes[0];
+            allRouteViews.Clear(); foreach (var route in next.Routes) allRouteViews.Add(new(route));
         }
-        policy = next; lastSync = DateTimeOffset.UtcNow;
+        var previousPool = selectedPool?.Id;
+        policy = next; lastSync = DateTimeOffset.UtcNow; ResourcePools = next.Pools;
+        selectedPool = ResourcePools.FirstOrDefault(p => p.Id == previousPool) ?? ResourcePools[0];
+        Refilter();
         if (IsConnected) core.Renew(next);
         await service.Ack(next, IsConnected ? "applied" : "validated", bearer, cancellation);
         if (generation == epoch) Say(IsConnected ? "连接正常，飞书授权已校验。" : $"配置 v{next.Revision} 已同步，可以连接。");
@@ -143,6 +154,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public async Task Connect()
     {
         if (!CanConnect) return;
+        CancelProbes();
         try { if (AppRoutingError is not null) throw new ClientFailure(AppRoutingError); AppRouting.Route("validate", "direct"); }
         catch (Exception error) { Say(Friendly(error)); return; }
         var epoch = generation; using var cancellation = new CancellationTokenSource(); action = cancellation; Busy = true; Changed();
@@ -168,7 +180,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public async Task ChooseRoute()
     {
         var desired = SelectedRoute?.Tag;
-        if (Busy || !IsAuthenticated || desired is null || !Routes.Any(r => r.Tag == desired) || !IsConnected || desired == activeRoute) return;
+        if (refiltering || Busy || !IsAuthenticated || desired is null || !Routes.Any(r => r.Tag == desired) || !IsConnected || desired == activeRoute) return;
         var epoch = generation; using var cancellation = new CancellationTokenSource(); action = cancellation; Busy = true; Say("正在切换线路…");
         try
         {
@@ -190,35 +202,90 @@ public sealed class ClientModel : INotifyPropertyChanged
         }
         finally { if (ReferenceEquals(action, cancellation)) action = null; if (generation == epoch) { Busy = false; Changed(); } }
     }
-    void CancelProbes() { var previous = probes; probes = null; previous?.Cancel(); MeasuringLatency = false; }
-    void StartProbesIfDue()
+    static bool SamePools(IReadOnlyList<ResourcePool> a, IReadOnlyList<ResourcePool> b) =>
+        a.Count == b.Count && a.Zip(b).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name && pair.First.Routes.SequenceEqual(pair.Second.Routes));
+    void Refilter()
     {
-        if (!IsAuthenticated || !IsConnected || probes is not null || !ProtocolSecurity.NeedsLatencyRefresh(lastLatency, DateTimeOffset.UtcNow)) return;
-        var epoch = generation; var run = core.RunId; var source = new CancellationTokenSource(); probes = source; MeasuringLatency = true; Changed();
-        _ = RefreshLatencies(epoch, run, Routes.ToArray(), source);
+        refiltering = true;
+        try {
+            var previous = SelectedRoute?.Tag;
+            Routes.Clear();
+            if (selectedPool is not null) foreach (var tag in selectedPool.Routes) {
+                var route = allRouteViews.FirstOrDefault(r => r.Tag == tag); if (route is not null) Routes.Add(route);
+            }
+            SelectedRoute = Routes.FirstOrDefault(r => r.Tag == previous)
+                ?? (IsConnected ? Routes.FirstOrDefault(r => r.Tag == activeRoute) : Routes.FirstOrDefault());
+        } finally { refiltering = false; Changed(); }
     }
-    async Task RefreshLatencies(Guid epoch, Guid? run, RouteView[] targets, CancellationTokenSource source)
+    public void ChoosePool(string id)
     {
-        using var limit = new SemaphoreSlim(4);
+        if (Busy || selectedPool?.Id == id) return;
+        var pool = ResourcePools.FirstOrDefault(p => p.Id == id); if (pool is null) return;
+        CancelProbes(); selectedPool = pool; Refilter();
+        if (IsConnected) StartProbesIfDue();
+    }
+    void CancelProbes()
+    {
+        var previous = probes; probes = null; previous?.Cancel(); latencyProbe?.Stop(); latencyProbe = null; MeasuringLatency = false; Changed();
+    }
+    public async Task ManualLatency()
+    {
+        if (!CanMeasure) return;
+        var epoch = generation; var requestedPool = selectedPool?.Id;
+        using var cancellation = new CancellationTokenSource(); action = cancellation; Busy = true; Changed();
+        try {
+            await Synchronize(epoch, cancellation.Token);
+            if (generation != epoch) return;
+            Busy = false; Changed();
+            if (selectedPool?.Id != requestedPool) { Say("资源池已更新，请重新选择后测速。"); return; }
+            StartProbesIfDue(true);
+        } catch (Exception error) { if (generation == epoch && !WaitForPolicy(error)) Lock(Friendly(error)); }
+        finally { if (ReferenceEquals(action, cancellation)) action = null; if (generation == epoch) { Busy = false; Changed(); } }
+    }
+    void StartProbesIfDue(bool force = false)
+    {
+        if (!IsAuthenticated || (!IsConnected && !force) || probes is not null || selectedPool is null || policy is null || Routes.Count == 0) return;
+        DateTimeOffset? updated = poolLatency.TryGetValue(selectedPool.Id, out var at) ? at : null;
+        if (!force && !ProtocolSecurity.NeedsLatencyRefresh(updated, DateTimeOffset.UtcNow)) return;
+        var epoch = generation; var run = core.RunId; var connected = IsConnected; var pool = selectedPool; var currentPolicy = policy;
+        var source = new CancellationTokenSource(); probes = source; MeasuringLatency = true;
+        Say($"正在检测“{pool.Name}”的 {Routes.Count} 条线路延迟…");
+        _ = RefreshLatencies(epoch, run, connected, pool.Id, currentPolicy, Routes.ToArray(), source);
+    }
+    async Task RefreshLatencies(Guid epoch, Guid? run, bool connected, string poolId, Policy currentPolicy, RouteView[] targets, CancellationTokenSource source)
+    {
+        using var limit = new SemaphoreSlim(4); CoreEngine? probe = null; string? directory = null;
+        bool Current() => generation == epoch && ReferenceEquals(probes, source) && selectedPool?.Id == poolId && !source.IsCancellationRequested && (!connected || (IsConnected && core.RunId == run));
         try
         {
+            var measuringCore = core;
+            if (!connected) {
+                directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "relay-latency-" + Guid.NewGuid().ToString("N"));
+                LocalStorage.EnsurePrivateDirectory(directory);
+                probe = new(directory); latencyProbe = probe; measuringCore = probe;
+                await probe.Start(currentPolicy, targets[0].Tag, source.Token);
+            }
+            if (!Current()) return;
             await Task.WhenAll(targets.Select(async route =>
             {
                 await limit.WaitAsync(source.Token);
                 try
                 {
-                    var ms = await core.Latency(route.Tag, source.Token);
-                    if (generation == epoch && core.RunId == run && IsConnected && ReferenceEquals(probes, source)) route.SetLatency(ms);
+                    if (!Current()) return;
+                    var ms = await measuringCore.Latency(route.Tag, source.Token);
+                    if (Current()) route.SetLatency(ms);
                 }
                 finally { limit.Release(); }
             }));
-            if (generation == epoch && core.RunId == run && IsConnected && ReferenceEquals(probes, source)) lastLatency = DateTimeOffset.UtcNow;
+            if (Current()) { poolLatency[poolId] = DateTimeOffset.UtcNow; Say("“" + selectedPool!.Name + "”测速完成；结果为线路 HTTPS 请求延迟。"); }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception error) { if (Current()) Say("测速未完成：" + Friendly(error)); }
         finally
         {
-            if (ReferenceEquals(probes, source)) { probes = null; MeasuringLatency = false; Changed(); }
+            probe?.Dispose();
+            if (directory is not null) { try { System.IO.Directory.Delete(directory, true); } catch { } }
+            if (ReferenceEquals(probes, source)) { probes = null; latencyProbe = null; MeasuringLatency = false; Changed(); }
             source.Dispose();
         }
     }
@@ -239,7 +306,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     }
     public void Disconnect()
     {
-        CancelProbes(); core.Stop(); IsConnected = false; activeRoute = null;
+        CancelProbes(); core.Stop(); IsConnected = false; activeRoute = null; if (SelectedRoute is null) Refilter();
         try { proxy.Restore(); Say("已断开，系统代理设置已恢复。"); }
         catch { Say("代理已停止，但系统设置尚未恢复。请点击恢复系统代理。"); }
     }
@@ -252,14 +319,14 @@ public sealed class ClientModel : INotifyPropertyChanged
     bool WaitForPolicy(Exception error)
     {
         if (!IsAuthenticated || error is not ClientFailure { PolicyUnavailable: true }) return false;
-        Disconnect(); policy = null; Routes.Clear(); SelectedRoute = null; lastLatency = null; lastSync = DateTimeOffset.UtcNow;
+        Disconnect(); policy = null; Routes.Clear(); allRouteViews.Clear(); ResourcePools = []; selectedPool = null; SelectedRoute = null; poolLatency.Clear(); lastSync = DateTimeOffset.UtcNow;
         Say("飞书登录成功。" + error.Message + " 请管理员分配并发布线路后同步配置。"); return true;
     }
     void Lock(string reason)
     {
         generation = Guid.NewGuid(); action?.Cancel(); browser.Cancel();
         token = null; sessionExpires = default; api?.Dispose(); api = null; policy = null;
-        IsAuthenticated = false; Name = "未登录"; Routes.Clear(); SelectedRoute = null; lastSync = null; lastLatency = null; WaitingBrowser = false; Busy = false;
+        IsAuthenticated = false; Name = "未登录"; Routes.Clear(); allRouteViews.Clear(); ResourcePools = []; selectedPool = null; SelectedRoute = null; lastSync = null; poolLatency.Clear(); WaitingBrowser = false; Busy = false;
         Disconnect(); Say(proxy.NeedsRecovery ? reason + " 请恢复系统代理。" : reason);
     }
     public async Task Logout()

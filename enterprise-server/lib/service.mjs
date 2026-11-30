@@ -440,12 +440,11 @@ export class ControlService {
     const granted = new Set(
       employee.poolIds.filter((p) => currentPools.some((x) => x.id === p)),
     );
-    const nodes = snapshot
-      .filter((p) => granted.has(p.id))
-      .flatMap((p) => p.nodes);
+    const pools = snapshot.filter((p) => granted.has(p.id) && p.nodes.length);
+    const nodes = pools.flatMap((p) => p.nodes);
     if (!nodes.length) fail("没有获授权的已发布节点", 403);
     const dedup = [...new Map(nodes.map((n) => [n.id, n])).values()];
-    return { nodes: dedup, revision: release.revision };
+    return { nodes: dedup, revision: release.revision, pools };
   }
   requireFeishu(session) {
     if (
@@ -461,7 +460,7 @@ export class ControlService {
       const d = await t.get("devices", session.deviceId);
       if (!d || d.revokedAt) fail("设备已停用", 403);
       const settings = await t.get("settings", "main");
-      const { nodes, revision } = await this.assignedNodes(t, d.employeeId);
+      const { nodes, revision, pools } = await this.assignedNodes(t, d.employeeId);
       let outbounds;
       if (settings.deliveryMode === "gateway") {
         const g = d.gatewayId && (await t.get("gateways", d.gatewayId));
@@ -496,6 +495,10 @@ export class ControlService {
         authentication: "feishu",
         deviceId: d.id,
         metering: settings.deliveryMode === "gateway" ? "gateway" : "unmetered",
+        resourcePools: settings.deliveryMode === "gateway"
+          ? [{ id: "gateway", name: "企业计量网关（上游由网关管理）", routes: tags }]
+          : pools.map((p) => ({ id: p.id, name: p.name,
+              routes: [...new Set(p.nodes.map((n) => `${n.name} · ${n.id}`))] })),
         expiresAt: new Date(
           Date.now() + settings.grace * 3600_000,
         ).toISOString(),

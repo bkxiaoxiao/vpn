@@ -66,6 +66,18 @@ static class Tests
             var tags = new[] { "测试 / A ?#%", "测试 B", "不可达" };
             var nodes = new JsonArray(tags.Zip(new[] { ports["a"], ports["b"], ports["unavailable"] }).Select(p => (JsonNode)new JsonObject { ["type"] = "http", ["tag"] = p.First, ["server"] = "127.0.0.1", ["server_port"] = p.Second }).ToArray());
             var policy = Sample(nodes);
+            Ensure(policy.Pools.Count == 1 && policy.Pools[0].Id == "legacy", "Legacy policy pool compatibility");
+            JsonObject GroupedData() => new() { ["authentication"] = "feishu", ["revision"] = 1, ["expiresAt"] = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O"), ["config"] = new JsonObject { ["outbounds"] = nodes.DeepClone() },
+                ["resourcePools"] = new JsonArray(new JsonObject { ["id"] = "asia", ["name"] = "亚洲", ["routes"] = new JsonArray(tags[0]) }, new JsonObject { ["id"] = "world", ["name"] = "欧美", ["routes"] = new JsonArray(tags[1], tags[2]) }) };
+            var grouped = new Policy(GroupedData());
+            Ensure(grouped.Pools.Count == 2 && grouped.Pools[0].Routes.SequenceEqual(tags.Take(1)), "Pool membership mismatch");
+            var invalidGroup = GroupedData(); invalidGroup["resourcePools"]![0]!["routes"] = new JsonArray("unauthorized");
+            await Fails(() => Task.FromResult(new Policy(invalidGroup)), "Unauthorized pool route accepted");
+            var incomplete = GroupedData(); ((JsonArray)incomplete["resourcePools"]!).RemoveAt(1);
+            await Fails(() => Task.FromResult(new Policy(incomplete)), "Incomplete pool metadata accepted");
+            var duplicate = GroupedData(); duplicate["resourcePools"]![1]!["id"] = "asia";
+            await Fails(() => Task.FromResult(new Policy(duplicate)), "Duplicate pool accepted");
+            Console.WriteLine("PASS pool membership, legacy policies and invalid/unauthorized group rejection");
             using var core = new CoreEngine(directory, corePath);
             await core.Start(policy, tags[0], CancellationToken.None);
             var port = core.Port; var run = core.RunId;
@@ -92,6 +104,14 @@ static class Tests
             Ensure(core.RunId == run, "Lease refresh restarted core");
             core.Stop(); Ensure(!File.Exists(file) && core.RunId is null && core.Port == 0, "Stop left credentials/control state");
             Console.WriteLine("PASS controller authentication, HTTPS latency, selection isolation and cleanup");
+            var probeDirectory = Path.Combine(directory, "manual-probe"); LocalStorage.EnsurePrivateDirectory(probeDirectory);
+            using (var probe = new CoreEngine(probeDirectory, corePath)) {
+                await probe.Start(grouped, grouped.Pools[0].Routes[0], CancellationToken.None);
+                foreach (var tag in grouped.Pools[0].Routes) Ensure(await probe.Latency(tag, CancellationToken.None, target) is >= 35, "Manual pool latency failed");
+                Ensure(!core.Running && core.Port == 0, "Disconnected manual probe started live core");
+                probe.Stop(); Ensure(!File.Exists(Path.Combine(probeDirectory, "core-run.json")), "Manual probe left credentials");
+            }
+            Console.WriteLine("PASS disconnected manual pool probe uses independent core and cleans up credentials");
             var selfPath = Environment.ProcessPath ?? throw new Exception("Process path missing");
             var self = new LocalApplication("Test process", OperatingSystem.IsWindows() ? selfPath.ToUpperInvariant() : selfPath);
             var other = new LocalApplication("Other process", corePath);

@@ -15,7 +15,9 @@
     <DockPanel Margin="0,0,0,20"><TextBlock Text="{Binding RevisionLabel}" DockPanel.Dock="Right" HorizontalAlignment="Right" Foreground="#8C9991" FontSize="12"/><TextBlock Text="企业线路" FontWeight="SemiBold" FontSize="16"/></DockPanel>
     <TextBlock Text="登录后自动同步；已登录账号需管理员发布或分配线路。" Visibility="{Binding EmptyRoutes,Converter={StaticResource Visible}}" Foreground="#8C9991" Margin="0,4,0,18"/>
     <StackPanel Visibility="{Binding HasRoutes,Converter={StaticResource Visible}}">
-     <DockPanel><TextBlock Text="选择线路" VerticalAlignment="Center" Margin="0,0,14,0"/><ComboBox ItemsSource="{Binding Routes}" SelectedItem="{Binding SelectedRoute,Mode=TwoWay}" SelectionChanged="RouteChanged" IsEnabled="{Binding CanPickRoute}" DisplayMemberPath="Label" Padding="8,7" FontSize="13" AutomationProperties.AutomationId="route-picker"/></DockPanel>
+     <DockPanel Margin="0,0,0,12"><TextBlock Text="资源池" VerticalAlignment="Center" Margin="0,0,28,0"/><ComboBox ItemsSource="{Binding ResourcePools}" SelectedItem="{Binding SelectedPool,Mode=TwoWay}" IsEnabled="{Binding CanPickPool}" DisplayMemberPath="Name" Padding="8,7" FontSize="13" AutomationProperties.AutomationId="pool-picker"/></DockPanel>
+     <DockPanel><Button Content="手动测速" Click="ManualLatency" DockPanel.Dock="Right" Margin="12,0,0,0" IsEnabled="{Binding CanMeasure}" AutomationProperties.AutomationId="manual-latency"/><TextBlock Text="选择线路" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,14,0"/><ComboBox ItemsSource="{Binding Routes}" SelectedItem="{Binding SelectedRoute,Mode=TwoWay}" SelectionChanged="RouteChanged" IsEnabled="{Binding CanPickRoute}" DisplayMemberPath="Label" Padding="8,7" FontSize="13" AutomationProperties.AutomationId="route-picker"/></DockPanel>
+     <TextBlock Text="{Binding ActiveRouteLabel}" TextWrapping="Wrap" FontSize="11" Foreground="#8C9991" Margin="0,10,0,0"/>
      <TextBlock Text="{Binding LatencyLabel}" FontSize="11" Foreground="#8C9991" Margin="0,10,0,7"/>
      <TextBlock Text="{Binding MeteringLabel}" FontSize="11" Foreground="#8C9991" Margin="0,0,0,10"/>
     </StackPanel>
@@ -35,7 +37,7 @@
    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Foreground="#73867A" FontSize="12" LineHeight="21" Margin="0,0,0,12"/>
    <TextBlock Text="{Binding PortLabel}" FontSize="11" Foreground="#8C9991"/>
    <Button Content="恢复系统代理" Click="Recover" HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="{Binding ShowRecovery,Converter={StaticResource Visible}}"/>
-   <TextBlock Text="Relay Enterprise 0.1.3 · Windows x64" Foreground="#AAB4AD" FontSize="10" Margin="0,25,0,0"/>
+   <TextBlock Text="Relay Enterprise 0.1.4 · Windows x64" Foreground="#AAB4AD" FontSize="10" Margin="0,25,0,0"/>
   </StackPanel></ScrollViewer>
  </Grid>
 </Window>

@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     void CancelLogin(object sender, RoutedEventArgs e) => Model.CancelLogin();
     async void Logout(object sender, RoutedEventArgs e) => await Model.Logout();
     async void Sync(object sender, RoutedEventArgs e) => await Model.Sync();
+    async void ManualLatency(object sender, RoutedEventArgs e) => await Model.ManualLatency();
     async void Connect(object sender, RoutedEventArgs e) => await Model.Connect();
     void Disconnect(object sender, RoutedEventArgs e) => Model.Disconnect();
     void Recover(object sender, RoutedEventArgs e) => Model.Recover();

@@ -2,12 +2,14 @@ import Foundation
 
 @main struct CoreRoutingTests {
     struct Fixture: Decodable { let a: Int; let b: Int; let unavailable: Int; let direct: Int }
-    @MainActor static func policy(_ ports: [String: Int], expires: Date = Date().addingTimeInterval(300)) throws -> Policy {
+    @MainActor static func policy(_ ports: [String: Int], expires: Date = Date().addingTimeInterval(300), pools: [[String: Any]]? = nil) throws -> Policy {
         let tags = ["测试 / A ?#%", "测试 B", "不可达"]
         let outbounds = zip(tags, [ports["a"]!, ports["b"]!, ports["unavailable"]!]).map { tag, port -> [String: Any] in
             ["type": "http", "tag": tag, "server": "127.0.0.1", "server_port": port]
         }
-        return try Policy(data: JSONSerialization.data(withJSONObject: ["authentication": "feishu", "revision": 1, "expiresAt": ISO8601DateFormatter().string(from: expires), "config": ["outbounds": outbounds]]))
+        var data: [String: Any] = ["authentication": "feishu", "revision": 1, "expiresAt": ISO8601DateFormatter().string(from: expires), "config": ["outbounds": outbounds]]
+        if let pools { data["resourcePools"] = pools }
+        return try Policy(data: JSONSerialization.data(withJSONObject: data))
     }
     static func traffic(_ port: Int, target: String = "http://relay.test.invalid/check") throws -> String {
         let curl = Process(); curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
@@ -43,6 +45,18 @@ import Foundation
         let engine = ProxyEngine(directory: directory, coreURL: URL(fileURLWithPath: "/opt/homebrew/bin/sing-box"), watcherURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/Resources/core-watchdog.sh"))
         defer { engine.stop() }
         let authorized = try policy(ports)
+        assert(authorized.pools.count == 1 && authorized.pools[0].id == "legacy")
+        let grouped = try policy(ports, pools: [["id": "asia", "name": "亚洲", "routes": [authorized.routes[0]]], ["id": "world", "name": "欧美", "routes": [authorized.routes[1], authorized.routes[2]]]])
+        assert(grouped.pools[0].routes == [authorized.routes[0]] && grouped.pools[1].routes.count == 2)
+        for groups in [
+            [["id": "bad", "name": "Bad", "routes": ["unauthorized"]]],
+            [["id": "incomplete", "name": "Incomplete", "routes": [authorized.routes[0]]]],
+            [["id": "same", "name": "A", "routes": authorized.routes], ["id": "same", "name": "B", "routes": authorized.routes]],
+        ] { do { _ = try policy(ports, pools: groups); fatalError("Invalid resource pools accepted") } catch {} }
+        snapshot.poolUpdates["asia"] = instant
+        assert(!snapshot.needsRefresh(pool: "asia", at: instant.addingTimeInterval(3599)))
+        assert(snapshot.needsRefresh(pool: "world", at: instant) && snapshot.needsRefresh(pool: "asia", at: instant.addingTimeInterval(3600)))
+        print("PASS resource-pool membership, legacy compatibility, invalid-group rejection and independent hourly freshness")
         try await engine.start(policy: authorized, route: authorized.routes[0])
         let port = engine.port, run = engine.runId
         let firstTraffic = try traffic(port)
@@ -78,6 +92,16 @@ import Foundation
         let afterProbes = try await engine.currentRoute()
         assert(afterProbes == current && engine.runId == run && engine.port == port)
         print("PASS per-outbound latency and failure handling leave active selection unchanged")
+        let probeDirectory = directory.appendingPathComponent("manual-latency")
+        try FileManager.default.createDirectory(at: probeDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let probe = ProxyEngine(directory: probeDirectory, coreURL: URL(fileURLWithPath: "/opt/homebrew/bin/sing-box"), watcherURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/Resources/core-watchdog.sh"))
+        try await probe.start(policy: grouped, route: grouped.pools[0].routes[0])
+        for tag in grouped.pools[0].routes { guard case .measured = await probe.measureLatency(tag, target: target) else { throw RelayFailure("Pool probe failed") } }
+        let activeAfterManual = try await engine.currentRoute()
+        assert(activeAfterManual == current && engine.runId == run && engine.port == port)
+        probe.stop()
+        assert(!probe.running && !FileManager.default.fileExists(atPath: probeDirectory.appendingPathComponent("core-run.json").path))
+        print("PASS isolated manual pool probe leaves active route/port unchanged and removes temporary credentials")
         try engine.renewAuthorization(policy(ports, expires: Date().addingTimeInterval(600)))
         assert(engine.runId == run)
         engine.stop(); assert(!engine.running && engine.port == 0 && engine.runId == nil)

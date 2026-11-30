@@ -15,6 +15,7 @@ public sealed record AuthStart(string AuthorizationURL, string TransactionId);
 public sealed record AuthResult(string Token, string DeviceId, string Name, string Authentication, string ExpiresAt);
 public sealed record SessionStatus(string Authentication, string Name, string ExpiresAt, string DeviceId);
 
+public sealed record ResourcePool(string Id, string Name, IReadOnlyList<string> Routes);
 public sealed class Policy
 {
     public int Revision { get; }
@@ -22,6 +23,7 @@ public sealed class Policy
     public JsonArray Outbounds { get; }
     public IReadOnlyList<string> Routes { get; }
     public string Metering { get; }
+    public IReadOnlyList<ResourcePool> Pools { get; }
     public Policy(JsonObject data)
     {
         if (data["authentication"]?.GetValue<string>() != "feishu" || data["revision"] is not JsonValue revision ||
@@ -36,6 +38,24 @@ public sealed class Policy
             throw new ClientFailure("管理员尚未分配可用线路", 409);
         Revision = number; Expires = expires; Outbounds = (JsonArray)outbounds.DeepClone(); Routes = routes;
         Metering = data["metering"]?.GetValue<string>() ?? "unmetered";
+        if (data.ContainsKey("resourcePools"))
+        {
+            if (data["resourcePools"] is not JsonArray list || list.Count == 0) throw new ClientFailure("资源池信息无效，请重新同步。");
+            var pools = new List<ResourcePool>(); var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in list)
+            {
+                if (item is not JsonObject pool || pool["id"] is not JsonValue idValue || !idValue.TryGetValue<string>(out var id) || string.IsNullOrWhiteSpace(id) || !seen.Add(id)
+                    || pool["name"] is not JsonValue nameValue || !nameValue.TryGetValue<string>(out var name) || string.IsNullOrWhiteSpace(name) || pool["routes"] is not JsonArray members)
+                    throw new ClientFailure("资源池含无效信息，请重新同步。", 403);
+                var tags = members.Select(m => m is JsonValue value && value.TryGetValue<string>(out var tag) ? tag : null).ToArray();
+                if (tags.Length == 0 || tags.Any(t => t is null || !routes.Contains(t, StringComparer.Ordinal)) || tags.Distinct(StringComparer.Ordinal).Count() != tags.Length)
+                    throw new ClientFailure("资源池含未授权或无效线路，请重新同步。", 403);
+                pools.Add(new(id, name, tags.Cast<string>().ToArray()));
+            }
+            if (!pools.SelectMany(p => p.Routes).ToHashSet(StringComparer.Ordinal).SetEquals(routes)) throw new ClientFailure("资源池线路信息不完整，请重新同步。");
+            Pools = pools;
+        }
+        else Pools = [new("legacy", "全部已授权线路（服务端未分组）", routes)];
     }
 }
 public static class ProtocolSecurity

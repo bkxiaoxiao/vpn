@@ -35,6 +35,52 @@ test("pool selects individual nodes, publishes only that subset, preserves legac
   await assert.rejects(s.pool({ name: "Invalid", nodeSelections: [{ resourceId: r.id, nodeIds: ["fake"] }] }, null, "test"));
   await assert.rejects(s.pool({ name: "Invalid", nodeSelections: [{ resourceId: "fake", nodeIds: [chosen.id] }] }, null, "test"));
 });
+
+test("client pool metadata preserves shared membership, filters current grants and uses the published snapshot", async (t) => {
+  const { s, db, r, a } = await setup(t);
+  const nodes = (await s.bootstrap()).resources[0].nodeDetails;
+  const p1 = await s.pool({ name: "亚洲", nodeSelections: [{ resourceId: r.id, nodeIds: [nodes[0].id, nodes[1].id] }] }, null, "test");
+  const p2 = await s.pool({ name: "欧美", nodeSelections: [{ resourceId: r.id, nodeIds: [nodes[1].id, nodes[2].id] }] }, null, "test");
+  const hidden = await s.addResource({ name: "未授权来源", vendor: "Example", content: content(["PrivateOnly"]) }, "test");
+  await s.pool({ name: "未授权资源池", sourceIds: [hidden.id] }, null, "test");
+  await s.employee({ ...a, poolIds: [p1.id, p2.id] }, a.id, "test");
+  await s.publish({ note: "资源池测试" }, "test");
+  const d = await s.createDevice(a.id, { name: "Test Mac", platform: "macOS" }, "test");
+  const session = { deviceId: d.deviceId, authMethod: "feishu", feishuAt: Date.now() };
+  const policy = await s.clientPolicy(session);
+  assert.equal(policy.resourcePools.length, 2);
+  assert.deepEqual(policy.resourcePools.map((p) => p.id), [p1.id, p2.id].sort());
+  assert.ok(policy.resourcePools.every((p) => p.routes.length === 2));
+  const overlap = policy.resourcePools[0].routes.filter((tag) => policy.resourcePools[1].routes.includes(tag));
+  assert.equal(overlap.length, 1);
+  assert.equal(policy.config.outbounds.filter((o) => o.type !== "selector").length, 3);
+  assert.ok(!JSON.stringify(policy).includes("PrivateOnly"));
+  await s.pool({ name: "尚未发布的新名称", nodeSelections: [{ resourceId: r.id, nodeIds: [nodes[2].id] }] }, p1.id, "test");
+  assert.ok((await s.clientPolicy(session)).resourcePools.some((p) => p.name === "亚洲" && p.routes.length === 2));
+  await s.employee({ ...a, poolIds: [p1.id] }, a.id, "test");
+  const restricted = await s.clientPolicy(session);
+  assert.deepEqual(restricted.resourcePools.map((p) => p.id), [p1.id]);
+  assert.equal(restricted.config.outbounds.filter((o) => o.type !== "selector").length, 2);
+  await db.tx((tx) => tx.del("pools", p1.id));
+  await assert.rejects(s.clientPolicy(session), { status: 403 });
+});
+
+test("gateway policy exposes one measurable gateway rather than inventing independently testable upstream routes", async (t) => {
+  const { s, db, a } = await setup(t);
+  const g = await s.addGateway({ name: "Gateway", host: "gateway.example.com" }, "test");
+  const device = await s.createDevice(a.id, { name: "Win", platform: "Windows", gatewayId: g.id }, "test");
+  const d = await db.get("devices", device.deviceId);
+  await db.tx(async (tx) => {
+    const gateway = await tx.get("gateways", g.id);
+    await tx.put("gateways", g.id, { ...gateway, lastSeen: new Date().toISOString(), desiredDigest: "ready", appliedDigest: "ready", appliedCredentialIds: [d.credentialId] });
+    const settings = await tx.get("settings", "main"); await tx.put("settings", "main", { ...settings, deliveryMode: "gateway" });
+  });
+  await s.publish({ note: "Gateway ready" }, "test");
+  const policy = await s.clientPolicy({ deviceId: d.id, authMethod: "feishu", feishuAt: Date.now() });
+  assert.equal(policy.resourcePools.length, 1);
+  assert.equal(policy.resourcePools[0].id, "gateway");
+  assert.deepEqual(policy.resourcePools[0].routes, ["企业计量网关"]);
+});
 test("subscription refresh cannot expand explicit pool selection; disappeared nodes fail closed", async (t) => {
   const { s, r, p, a, db } = await setup(t);
   const nodeId = (await s.bootstrap()).resources[0].nodeDetails[0].id;

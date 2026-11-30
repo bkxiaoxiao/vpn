@@ -15,6 +15,11 @@ struct RouteLatencySnapshot {
     static let refreshInterval: TimeInterval = 3600
     var values: [String: RouteLatency] = [:]
     var updatedAt: Date?
+    var poolUpdates: [String: Date] = [:]
+    func needsRefresh(pool: String, at date: Date = Date()) -> Bool {
+        guard let updated = poolUpdates[pool] else { return true }
+        return date < updated || date.timeIntervalSince(updated) >= Self.refreshInterval
+    }
     func needsRefresh(at date: Date = Date()) -> Bool {
         guard let updatedAt else { return true }
         return date < updatedAt || date.timeIntervalSince(updatedAt) >= Self.refreshInterval

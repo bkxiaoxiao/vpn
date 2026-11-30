@@ -48,9 +48,20 @@ struct MainView:View {
                 VStack(alignment:.leading,spacing:14){
                     HStack{Text("企业线路").font(.system(size:12,weight:.semibold));Spacer();if let revision=model.revision{Text("配置 v\(revision)").font(.system(size:10)).foregroundStyle(.secondary)}}
                     if !model.isAuthenticated {HStack(spacing:12){Image(systemName:"lock.circle").font(.system(size:28)).foregroundStyle(forest.opacity(0.55));VStack(alignment:.leading,spacing:5){Text("登录后自动同步").font(.system(size:12,weight:.medium));Text("不支持匿名连接、手动导入或跳过登录。").font(.system(size:10)).foregroundStyle(.secondary)}}.padding(.vertical,10)}
-                    else if model.routes.isEmpty {Text("等待管理员发布或分配配置。").font(.system(size:11)).foregroundStyle(.secondary)}
-                    else {Picker("选择线路",selection:Binding(get:{model.selectedRoute},set:{route in Task{await model.chooseRoute(route)}})){ForEach(model.routes,id:\.self){route in Text(routeName(route)+" · "+model.latency.label(for:route,measuring:model.measuringLatency)).tag(route)}}.disabled(model.busy).accessibilityIdentifier("route-picker")
-                        HStack(spacing:6){if model.measuringLatency{ProgressView().controlSize(.mini)};Text(model.measuringLatency ? "正在检测线路延迟…":model.latency.updatedAt.map{"延迟更新于 "+$0.formatted(date:.omitted,time:.shortened)+" · 每小时更新"} ?? "首次连接后检测延迟，每小时更新").font(.system(size:9)).foregroundStyle(.secondary)}
+                    else if model.visibleRoutes.isEmpty {Text("等待管理员发布或分配配置。").font(.system(size:11)).foregroundStyle(.secondary)}
+                    else {
+                        Picker("资源池",selection:Binding(get:{model.selectedPoolID},set:{model.choosePool($0)})) {
+                            ForEach(model.resourcePools) { pool in Text(pool.name + " · \(pool.routes.count) 条").tag(pool.id) }
+                        }.disabled(model.busy).accessibilityIdentifier("pool-picker")
+                        HStack {
+                            Picker("选择线路",selection:Binding(get:{model.selectedRoute},set:{route in Task{await model.chooseRoute(route)}})) {
+                                Text("请选择线路…").tag("")
+                                ForEach(model.visibleRoutes,id:\.self) { route in Text(routeLabel(route)).tag(route) }
+                            }.disabled(model.busy).accessibilityIdentifier("route-picker")
+                            Button(model.measuringLatency ? "测速中…" : "手动测速") { Task { await model.manualLatency() } }.disabled(!model.canMeasure).accessibilityIdentifier("manual-latency")
+                        }
+                        if model.isConnected { Text("当前连接：" + routeName(model.activeRoute) + (model.visibleRoutes.contains(model.activeRoute) ? "" : "（其他资源池；选择上方线路可切换）")).font(.system(size:9)).foregroundStyle(.secondary) }
+                        HStack(spacing:6){if model.measuringLatency{ProgressView().controlSize(.mini)};Text(model.measuringLatency ? "正在检测线路延迟…":model.poolLatencyDate.map{"延迟更新于 "+$0.formatted(date:.omitted,time:.shortened)+" · 每小时更新"} ?? "可手动检测当前资源池，连接后每小时更新").font(.system(size:9)).foregroundStyle(.secondary)}
                         Text(model.metering=="gateway" ? "企业网关计量模式":"外购节点直连 · 不包含企业网关用量统计").font(.system(size:10)).foregroundStyle(.secondary)}
                     Divider()
                     Toggle("接管当前网络的系统代理",isOn:$model.useSystemProxy).toggleStyle(.switch).font(.system(size:11)).disabled(model.busy||model.isConnected)
@@ -63,7 +74,7 @@ struct MainView:View {
                     if !model.isAuthenticated{Button{if model.waitingForBrowser{model.reopenLogin()}else{Task{await model.login()}}}label:{Label(model.waitingForBrowser ? "重新打开飞书":model.busy ? "正在验证…":"通过飞书登录",systemImage:"person.crop.circle.badge.checkmark").frame(minWidth:135)}.buttonStyle(.borderedProminent).tint(forest).disabled(model.busy && !model.waitingForBrowser).accessibilityIdentifier("feishu-login")}
                     if model.busy && !model.isAuthenticated{Button("取消登录"){model.cancelLogin()}.buttonStyle(.bordered).accessibilityIdentifier("cancel-login")}
                     Button{Task{await model.sync()}}label:{Label("同步配置",systemImage:"arrow.triangle.2.circlepath")}.buttonStyle(.bordered).disabled(!model.isAuthenticated||model.busy||model.isConnected).accessibilityIdentifier("sync-policy")
-                    if model.isConnected{Button("断开连接"){model.disconnect()}.buttonStyle(.borderedProminent).tint(forest)}else{Button("连接"){Task{await model.connect()}}.buttonStyle(.borderedProminent).tint(forest).disabled(!model.isAuthenticated||model.revision==nil||model.busy||model.needsRecovery).accessibilityIdentifier("connect")}
+                    if model.isConnected{Button("断开连接"){model.disconnect()}.buttonStyle(.borderedProminent).tint(forest)}else{Button("连接"){Task{await model.connect()}}.buttonStyle(.borderedProminent).tint(forest).disabled(!model.isAuthenticated||model.revision==nil||model.busy||model.needsRecovery || !model.visibleRoutes.contains(model.selectedRoute)).accessibilityIdentifier("connect")}
                     if model.busy{ProgressView().controlSize(.small)}
                     Spacer()
                 }
@@ -74,6 +85,7 @@ struct MainView:View {
             }.padding(30).frame(maxWidth:.infinity,alignment:.topLeading) }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(red:0.975,green:0.981,blue:0.975))
         }.foregroundStyle(Color(red:0.11,green:0.19,blue:0.15)).sheet(isPresented:$showAppRouting) { AppRoutingView(model:model) }
     }
+    private func routeLabel(_ route:String)->String { routeName(route) + " · " + model.latency.label(for:route,measuring:model.measuringLatency) }
     private func routeName(_ route:String)->String {route.components(separatedBy:" · ").first ?? route}
     private func step(_ number:String,_ title:String,done:Bool)->some View{HStack(spacing:7){Text(done ? "✓":number).font(.system(size:10,weight:.semibold)).frame(width:23,height:23).background(done ? forest.opacity(0.13):Color.gray.opacity(0.08),in:Circle()).foregroundStyle(done ? forest:.secondary);Text(title).font(.system(size:10)).foregroundStyle(done ? forest:.secondary)}.frame(maxWidth:.infinity)}
 }

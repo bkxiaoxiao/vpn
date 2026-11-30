@@ -11,12 +11,18 @@ struct RelayFailure: LocalizedError {
 struct AuthStart: Decodable { let authorizationURL: String; let transactionId: String }
 struct AuthResult: Decodable { let token: String; let deviceId: String; let name: String; let authentication: String; let expiresAt: String }
 struct SessionStatus: Decodable { let authentication: String; let name: String; let expiresAt: String; let deviceId: String }
+struct ResourcePool: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let routes: [String]
+}
 struct Policy {
     let revision: Int
     let expires: Date
     let config: [String: Any]
     let routes: [String]
     let metering: String
+    let pools: [ResourcePool]
     init(data: Data) throws {
         guard let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               j["authentication"] as? String == "feishu", let revision = j["revision"] as? Int,
@@ -25,7 +31,23 @@ struct Policy {
             throw RelayFailure("未获得有效的飞书授权配置", status: 403)
         }
         let routes = outbounds.filter { !["selector", "direct", "block"].contains($0["type"] as? String ?? "") }.compactMap { $0["tag"] as? String }
-        guard !routes.isEmpty else { throw RelayFailure("管理员尚未分配可用线路") }
+        guard !routes.isEmpty, Set(routes).count == routes.count else { throw RelayFailure("管理员尚未分配可用线路，或线路标识重复") }
+        if let raw = j["resourcePools"] {
+            guard let list = raw as? [[String: Any]], !list.isEmpty else { throw RelayFailure("资源池信息无效，请重新同步") }
+            var seen = Set<String>()
+            var parsed: [ResourcePool] = []
+            for item in list {
+                guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted,
+                      let name = item["name"] as? String, !name.isEmpty,
+                      let members = item["routes"] as? [String], !members.isEmpty,
+                      Set(members).count == members.count, members.allSatisfy({ routes.contains($0) }) else {
+                    throw RelayFailure("资源池含未授权或无效线路，请重新同步", status: 403)
+                }
+                parsed.append(ResourcePool(id: id, name: name, routes: members))
+            }
+            guard Set(parsed.flatMap(\.routes)) == Set(routes) else { throw RelayFailure("资源池线路信息不完整，请重新同步") }
+            self.pools = parsed
+        } else { self.pools = [ResourcePool(id: "legacy", name: "全部已授权线路（服务端未分组）", routes: routes)] }
         self.revision = revision; self.expires = expires; self.config = config; self.routes = routes; self.metering = j["metering"] as? String ?? "unmetered"
     }
     static func date(_ value: String) -> Date? {

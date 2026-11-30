@@ -17,14 +17,20 @@ function options(select, items, chosen, empty) {
 function render(state) {
   current = state;
   const busy = localBusy || state.busy;
+  const connection = state.connected ? ({
+    verified: { title: "连接已就绪", badge: "● 已验证", description: "所选节点已通过浏览器访问验证。" },
+    failed: { title: "线路暂不可用", badge: "隧道失败", description: "代理隧道建立失败，可切换线路或断开连接。" },
+    checking: { title: "正在检测线路", badge: "检测中", description: "正在验证当前浏览器的线路访问。" },
+  }[state.connectionStatus] || { title: "等待访问验证", badge: "代理已启用", description: "代理设置已应用，等待浏览器访问结果。" }) : null;
   $("loginCard").hidden = state.authenticated;
   $("workspace").hidden = !state.authenticated;
   if (document.activeElement !== $("serverAddress")) $("serverAddress").value = state.serverAddress;
   $("serverAddress").disabled = busy || state.authenticated;
-  $("headline").textContent = state.connected ? "连接已就绪" : state.authenticated ? "企业线路，随时连接" : "以企业身份连接";
-  $("subtitle").textContent = state.connected ? "当前 Chrome 直接使用所选代理节点。" : "使用飞书身份，同步可供 Chrome 直接连接的代理节点。";
-  $("status").textContent = state.connected ? "● 已连接" : state.authenticated ? "已认证" : "未登录";
-  $("status").classList.toggle("connected", state.connected);
+  $("headline").textContent = connection?.title || (state.authenticated ? "企业线路，随时连接" : "以企业身份连接");
+  $("subtitle").textContent = connection?.description || "使用飞书身份，同步可供 Chrome 直接连接的代理节点。";
+  $("status").textContent = connection?.badge || (state.authenticated ? "已认证" : "未登录");
+  $("status").classList.toggle("connected", state.connected && state.connectionStatus === "verified");
+  $("status").classList.toggle("failed", state.connected && state.connectionStatus === "failed");
   $("employeeName").textContent = state.name;
   $("avatar").textContent = Array.from(state.name || "员")[0];
   $("revision").textContent = state.revision ? `配置 v${state.revision}` : "等待配置";
@@ -38,11 +44,8 @@ function render(state) {
   $("activeRoute").hidden = !state.connected;
   $("activeRoute").textContent = active ? "当前连接：" + active.name + (pool?.routes.includes(active.id) ? "" : "（其他资源池）") : "";
   $("modeLabel").textContent = "纯扩展直连，无需网关或桌面客户端";
-  $("connectionMode").classList.toggle("ready", state.connected);
-  $("excluded").hidden = !state.excludedRoutes.length;
-  $("excludedTitle").textContent = `${state.excludedRoutes.length} 条线路不支持 Chrome 直连`;
-  $("excludedList").replaceChildren();
-  for (const route of state.excludedRoutes) { const item = document.createElement("li");item.textContent = `${route.name}：${route.reason}`;$("excludedList").append(item); }
+  $("connectionMode").classList.toggle("ready", state.connected && state.connectionStatus === "verified");
+  $("connectionMode").classList.toggle("failed", state.connected && state.connectionStatus === "failed");
   $("login").disabled = busy;
   $("login").textContent = busy ? "正在等待飞书认证…" : "通过飞书登录";
   $("logout").disabled = false;
@@ -51,7 +54,7 @@ function render(state) {
   $("connect").disabled = busy || !routes.length;
   $("disconnect").hidden = !state.connected;
   $("disconnect").disabled = busy;
-  $("spinner").hidden = !busy;
+  $("spinner").hidden = !busy && !(state.connected && state.connectionStatus === "checking");
   $("message").textContent = state.message;
 }
 async function act(type, data) {

@@ -1,6 +1,11 @@
 import { fail } from "./security.mjs";
 import { effectiveNodes } from "./resource-management.mjs";
 
+export function poolAllowsClient(pool, clientType) {
+  const scope = pool.clientScope === undefined ? "all" : pool.clientScope;
+  return scope === "all" || scope === clientType;
+}
+
 // Explicit selection is closed: a subscription refresh never grants newly added nodes.
 // Legacy sourceIds retain their existing whole-subscription behavior until edited.
 export function poolNodes(pool, resources, vault) {

@@ -11,7 +11,8 @@ export class ClientFailure extends Error {
 const normalizeHost = value => String(value || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 const future = (value, now) => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) > now;
 const emptySession = () => ({ token: null, name: "未登录", deviceId: null, expiresAt: null, policy: null,
-  selectedPoolId: "", selectedRouteId: "", activeRouteId: "", proxy: null, connected: false, message: "请通过飞书登录，同步管理员分配的线路。" });
+  selectedPoolId: "", selectedRouteId: "", activeRouteId: "", proxy: null, connected: false,
+  connectionStatus: "unknown", lastNetworkError: "", message: "请通过飞书登录，同步管理员分配的线路。" });
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export function serverURL(value) {
@@ -81,7 +82,7 @@ export class BrowserController {
   constructor(chromeAPI, { fetcher = (...args) => globalThis.fetch(...args), now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
     this.chrome = chromeAPI; this.fetcher = fetcher; this.now = now; this.sleep = sleep;
     this.session = emptySession(); this.preferences = null; this.generation = 0; this.busy = false; this.initializing = null;
-    this.authAttempts = new Map(); this.maintenanceRunning = false;
+    this.authAttempts = new Map(); this.navigationRequests = new Map(); this.maintenanceRunning = false;
   }
   initialize() {
     return this.initializing ||= (async () => {
@@ -141,7 +142,7 @@ export class BrowserController {
       throw new ClientFailure("未能确认 Chrome 代理设置，请重试。");
   }
   async lock(message) {
-    this.generation++; this.authAttempts.clear();
+    this.generation++; this.authAttempts.clear(); this.navigationRequests.clear();
     this.session = emptySession(); this.session.message = message;
     try { await this.clearProxy(); } catch { this.session.message += " 请检查 Chrome 扩展代理权限。"; }
     await this.persist();
@@ -235,7 +236,7 @@ export class BrowserController {
         const pool = policy.resourcePools.find(p => p.id === this.session.selectedPoolId);
         if (pool?.routes.includes(this.session.activeRouteId)) this.session.selectedRouteId = this.session.activeRouteId;
       }
-      this.session.message = this.session.connected ? "连接正常，飞书授权已自动续期。" : policy.routes.length ? `配置 v${policy.revision} 已同步，可以连接。` : "飞书登录成功，请管理员分配并发布可用线路。";
+      this.session.message = this.session.connected ? this.connectionMessage() : policy.routes.length ? `配置 v${policy.revision} 已同步，可以连接。` : "飞书登录成功，请管理员分配并发布可用线路。";
     }
     await this.persist();
   }
@@ -260,6 +261,8 @@ export class BrowserController {
       installedProxy = validateProxy(result.proxy, policy, this.now());
       // Chrome may challenge for proxy authentication as soon as settings.set
       // resolves, before any ordinary navigation finishes.
+      this.navigationRequests.clear();
+      this.session.connectionStatus = "unknown"; this.session.lastNetworkError = "";
       this.session.proxy = installedProxy; this.session.connected = true; await this.persist();
       if (epoch !== this.generation) return;
       await this.setProxy(installedProxy, serverAddress);
@@ -287,7 +290,7 @@ export class BrowserController {
       this.session.message = "正在应用所选直连代理…"; await this.persist();
       await this.applyDirect("connect", routeId, epoch);
       if (epoch !== this.generation) return;
-      this.session.message = "已应用代理，仅当前 Chrome 配置文件的普通窗口使用所选节点。"; await this.persist();
+      this.session.message = this.connectionMessage(); await this.persist();
     });
   }
   async chooseRoute(routeId) {
@@ -299,12 +302,12 @@ export class BrowserController {
       if (!await this.renew(epoch)) return;
       await this.applyDirect("select", routeId, epoch);
       if (epoch !== this.generation) return;
-      this.session.selectedRouteId = routeId; this.session.message = "线路已切换。新请求使用所选节点，已有请求可能在原节点完成。"; await this.persist();
+      this.session.selectedRouteId = routeId; this.session.message = "线路已切换。" + this.connectionMessage(); await this.persist();
     });
   }
   async disconnect() {
     return this.action(async () => {
-      await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; this.authAttempts.clear();
+      await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; this.authAttempts.clear(); this.navigationRequests.clear();
       this.session.message = "已断开，Chrome 已恢复原有代理设置。"; await this.persist();
       if (this.session.token) await this.request("/api/browser/direct/disconnect", { body: {}, timeout: 3000 });
     });
@@ -337,10 +340,49 @@ export class BrowserController {
     return count > 2 ? { cancel: true } : { authCredentials: { username: proxy.username, password: proxy.password } };
   }
   finishRequest(id) { this.authAttempts.delete(String(id)); }
+  connectionMessage() {
+    if (this.session.connectionStatus === "verified") return "已通过普通网页访问验证，飞书授权保持有效。";
+    if (this.session.connectionStatus === "failed") return `代理隧道连接失败（${this.session.lastNetworkError}），请切换线路或联系管理员检查供应商节点。飞书登录已保留。`;
+    return "代理设置已应用，请打开或刷新普通网页验证线路；此状态不代表节点已连通。";
+  }
+  async observeNavigationStart(details) {
+    await this.initialize();
+    if (details.type !== "main_frame" || details.tabId < 0 || !this.session.connected || !this.session.proxy || !this.session.token
+        || !future(this.session.policy?.expiresAt, this.now())) return;
+    let url;
+    try { url = new URL(details.url); } catch { return; }
+    const bypass = [new URL(this.preferences.serverAddress).hostname, "accounts.feishu.cn", "open.feishu.cn", `${this.chrome.runtime.id}.chromiumapp.org`];
+    if (!["http:", "https:"].includes(url.protocol) || bypass.includes(url.hostname.toLowerCase())) return;
+    // Keep only an ephemeral request binding, never browsing URLs or page data.
+    this.navigationRequests.set(String(details.requestId), { epoch: this.generation, routeId: this.session.activeRouteId, fingerprint: this.session.proxy.fingerprint });
+    if (this.navigationRequests.size > 200) this.navigationRequests.delete(this.navigationRequests.keys().next().value);
+  }
+  async observeNavigationResult(details) {
+    await this.initialize();
+    const key = String(details.requestId), binding = this.navigationRequests.get(key);
+    this.navigationRequests.delete(key);
+    if (!binding || !this.session.connected || !this.session.token || binding.epoch !== this.generation
+        || binding.routeId !== this.session.activeRouteId || binding.fingerprint !== this.session.proxy?.fingerprint
+        || !future(this.session.policy?.expiresAt, this.now())) return;
+    const proxyErrors = ["net::ERR_TUNNEL_CONNECTION_FAILED", "net::ERR_PROXY_CONNECTION_FAILED", "net::ERR_PROXY_AUTH_UNSUPPORTED",
+      "net::ERR_PROXY_AUTH_REQUESTED", "net::ERR_NO_SUPPORTED_PROXIES", "net::ERR_SOCKS_CONNECTION_FAILED", "net::ERR_SOCKS_CONNECTION_HOST_UNREACHABLE",
+      "net::ERR_HTTPS_PROXY_TUNNEL_RESPONSE_REDIRECT", "net::ERR_PROXY_CERTIFICATE_INVALID"];
+    const failed = proxyErrors.includes(details.error);
+    if (!failed && (details.error || details.fromCache || !(details.statusCode >= 200 && details.statusCode < 400))) return;
+    const proxy = this.session.proxy, current = await this.chrome.proxy.settings.get({ incognito: false });
+    if (binding.epoch !== this.generation || proxy !== this.session.proxy || !this.session.connected
+        || current.levelOfControl !== "controlled_by_this_extension"
+        || current.value?.pacScript?.data !== proxyConfig(proxy, this.preferences.serverAddress, this.chrome.runtime.id).pacScript.data) return;
+    this.session.connectionStatus = failed ? "failed" : "verified";
+    this.session.lastNetworkError = failed ? details.error : "";
+    this.session.message = this.connectionMessage(); await this.persist();
+  }
   async publicState() {
     await this.initialize(); const s = this.session, policy = s.policy;
     return { serverAddress: this.preferences.serverAddress, authenticated: Boolean(s.token), name: s.name, busy: this.busy, connected: s.connected,
-      message: s.message, revision: policy?.revision || null, resourcePools: policy?.resourcePools || [], routes: policy?.routes || [],
+      message: s.connected && !this.busy ? this.connectionMessage() : s.message,
+      connectionStatus: s.connected ? s.connectionStatus || "unknown" : "unknown",
+      revision: policy?.revision || null, resourcePools: policy?.resourcePools || [], routes: policy?.routes || [],
       excludedRoutes: policy?.excludedRoutes || [], mode: "direct",
       selectedPoolId: s.selectedPoolId, selectedRouteId: s.selectedRouteId, activeRouteId: s.connected ? s.activeRouteId : "" };
   }

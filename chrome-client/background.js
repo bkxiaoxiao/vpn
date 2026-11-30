@@ -10,8 +10,13 @@ chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) controlle
 chrome.webRequest.onAuthRequired.addListener((details, callback) => {
   controller.proxyCredentials(details).then(callback, () => callback({ cancel: true }));
 }, { urls: ["<all_urls>"] }, ["asyncBlocking"]);
-chrome.webRequest.onCompleted.addListener(details => controller.finishRequest(details.requestId), { urls: ["<all_urls>"] });
-chrome.webRequest.onErrorOccurred.addListener(details => controller.finishRequest(details.requestId), { urls: ["<all_urls>"] });
+chrome.webRequest.onBeforeRequest.addListener(details => { controller.observeNavigationStart(details).catch(() => {}); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] });
+chrome.webRequest.onCompleted.addListener(details => {
+  controller.finishRequest(details.requestId); controller.observeNavigationResult(details).catch(() => {});
+}, { urls: ["<all_urls>"] });
+chrome.webRequest.onErrorOccurred.addListener(details => {
+  controller.finishRequest(details.requestId); controller.observeNavigationResult(details).catch(() => {});
+}, { urls: ["<all_urls>"] });
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   // Only this extension's own pages may drive credentials or Chrome settings.

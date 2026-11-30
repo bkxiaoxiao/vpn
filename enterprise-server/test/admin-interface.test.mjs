@@ -119,3 +119,16 @@ test("direct extension metadata is escaped and stale gateway metadata is ignored
   delete a.fixture.browserClient;
   assert.match(a.evaluate("browserClientCard()"), /HTTP、HTTPS、SOCKS4\/5（无认证）/);
 });
+
+test("resource pool client scope can be configured explicitly and appears on the pool card", async () => {
+  const a=await interfaceFixture();
+  a.fixture.pools[0].clientScope="chrome";
+  a.evaluate('page="pools";render()');
+  assert.match(a.element("#main").innerHTML,/仅 Chrome 扩展/);
+  a.evaluate("editPool(state.pools[0])");
+  const form=a.element("#overlay").innerHTML;
+  assert.match(form,/name="clientScope"/);
+  assert.match(form,/<option value="chrome" selected>仅 Chrome 扩展<\/option>/);
+  assert.match(form,/仅 macOS \/ Windows 客户端/);
+  assert.match(form,/扩大范围和节点修改需发布新版本/);
+});

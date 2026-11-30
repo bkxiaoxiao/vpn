@@ -31,8 +31,8 @@ test("default browser fetch keeps the WorkerGlobalScope receiver through login a
  assert.equal(f.exchanges,1);
  assert.equal((await controller.connect()).connected,true);
 });
-test("manifest keeps fixed identity, is direct version 0.1.2 and disables native/incognito",async()=>{
- const m=JSON.parse(await readFile(new URL("../manifest.json",import.meta.url))),hex=createHash("sha256").update(Buffer.from(m.key,"base64")).digest("hex").slice(0,32);assert.equal([...hex].map(c=>String.fromCharCode(97+parseInt(c,16))).join(""),id);assert.equal(m.version,"0.1.2");assert.equal(m.incognito,"not_allowed");assert.ok(!m.permissions.includes("nativeMessaging"));
+test("manifest keeps fixed identity, is direct version 0.1.3 and disables native/incognito",async()=>{
+ const m=JSON.parse(await readFile(new URL("../manifest.json",import.meta.url))),hex=createHash("sha256").update(Buffer.from(m.key,"base64")).digest("hex").slice(0,32);assert.equal([...hex].map(c=>String.fromCharCode(97+parseInt(c,16))).join(""),id);assert.equal(m.version,"0.1.3");assert.equal(m.incognito,"not_allowed");assert.ok(!m.permissions.includes("nativeMessaging"));
 });
 test("Feishu PKCE binds callback; secrets remain session-only and public popup state stays sanitized",async()=>{
  const f=fixture(),s=await f.controller.login(),a=f.apiCalls.find(c=>c.path.endsWith("/auth/start")),b=f.apiCalls.find(c=>c.path.endsWith("/auth/exchange"));assert.equal(s.authenticated,true);assert.equal(s.mode,"direct");assert.equal(a.body.extensionId,id);assert.equal(a.body.challenge,createHash("sha256").update(b.body.verifier).digest("base64url"));assert.equal(f.flowURL.interactive,true);assert.equal(a.headers.authorization,undefined);assert.deepEqual(f.chrome.storage.session.accessLevel,{accessLevel:"TRUSTED_CONTEXTS"});assert.deepEqual(Object.keys(f.chrome.storage.local.data[PREFERENCES_KEY]).sort(),["installationId","serverAddress"]);assert.equal(f.chrome.storage.session.data[SESSION_KEY].token,"secret-token");assert.ok(!JSON.stringify(s).includes("secret-token"));assert.ok(!JSON.stringify(f.chrome.storage.local.data).includes("secret"));
@@ -97,4 +97,37 @@ test("empty compatible-node list keeps Feishu login and offers no connection",as
 test("extra TLS parameters and malformed IPv6 cannot be silently applied",()=>{
  const p=fixture().policy();p.connection={enabled:true,ready:true,routeId:"a",fingerprint:"fp"};const base={scheme:"https",host:"edge.example.com",port:443,fingerprint:"fp",expiresAt:expiry()};
  assert.throws(()=>validateProxy({...base,tls:{insecure:true}},p),/附加参数/);assert.throws(()=>validateProxy({...base,host:"::::"},p),/IPv6/);
+});
+test("applying proxy settings never proves connectivity; a real tunnel failure preserves identity and survives maintenance",async()=>{
+ const f=fixture();await f.controller.login();await f.controller.connect();
+ assert.equal((await f.controller.publicState()).connectionStatus,"unknown");
+ const request={requestId:"nav-fail",tabId:4,type:"main_frame",url:"https://example.com/?private=not-stored"};
+ await f.controller.observeNavigationStart(request);
+ await f.controller.observeNavigationResult({...request,error:"net::ERR_TUNNEL_CONNECTION_FAILED"});
+ let s=await f.controller.publicState();assert.equal(s.connectionStatus,"failed");assert.equal(s.connected,true);assert.equal(s.authenticated,true);assert.match(s.message,/ERR_TUNNEL_CONNECTION_FAILED/);
+ await f.controller.maintain();s=await f.controller.publicState();assert.equal(s.connectionStatus,"failed");assert.match(s.message,/隧道连接失败/);
+ assert.ok(!JSON.stringify(f.chrome.storage.session.data).includes("not-stored"));
+});
+test("only an uncached ordinary navigation through this extension verifies the active binding",async()=>{
+ const f=fixture();await f.controller.login();await f.controller.connect();
+ for(const [i,fields] of [{url:DEFAULT_SERVER},{url:"https://accounts.feishu.cn/login"},{type:"xmlhttprequest"},{tabId:-1},{fromCache:true},{statusCode:503},{error:"net::ERR_NAME_NOT_RESOLVED"}].entries()){
+  const d={requestId:"ignored-"+i,tabId:4,type:"main_frame",url:"https://example.com",statusCode:200,...fields};
+  await f.controller.observeNavigationStart(d);await f.controller.observeNavigationResult(d);assert.equal((await f.controller.publicState()).connectionStatus,"unknown");
+ }
+ const d={requestId:"verified",tabId:4,type:"main_frame",url:"https://example.com"};await f.controller.observeNavigationStart(d);await f.controller.observeNavigationResult({...d,statusCode:200,fromCache:false});
+ assert.equal((await f.controller.publicState()).connectionStatus,"verified");
+});
+test("late navigation results cannot verify a switched node or a proxy controlled by another extension",async()=>{
+ const f=fixture();await f.controller.login();await f.controller.connect();
+ const d={requestId:"old",tabId:4,type:"main_frame",url:"https://example.com"};await f.controller.observeNavigationStart(d);await f.controller.choosePool("jp");await f.controller.chooseRoute("b");
+ await f.controller.observeNavigationResult({...d,statusCode:200});assert.equal((await f.controller.publicState()).connectionStatus,"unknown");
+ const another={...d,requestId:"another"};await f.controller.observeNavigationStart(another);f.control({levelOfControl:"controlled_by_other_extensions",value:{mode:"system"}});
+ await f.controller.observeNavigationResult({...another,statusCode:200});assert.equal((await f.controller.publicState()).connectionStatus,"unknown");
+});
+test("successful browsing can recover a failed node, but logout discards outstanding observations",async()=>{
+ const f=fixture();await f.controller.login();await f.controller.connect();
+ const d={requestId:"recovery",tabId:4,type:"main_frame",url:"https://example.com"};
+ await f.controller.observeNavigationStart(d);await f.controller.observeNavigationResult({...d,error:"net::ERR_PROXY_CONNECTION_FAILED"});assert.equal((await f.controller.publicState()).connectionStatus,"failed");
+ await f.controller.observeNavigationStart(d);await f.controller.observeNavigationResult({...d,statusCode:204});assert.equal((await f.controller.publicState()).connectionStatus,"verified");
+ await f.controller.observeNavigationStart(d);await f.controller.logout();await f.controller.observeNavigationResult({...d,statusCode:200});const s=await f.controller.publicState();assert.equal(s.authenticated,false);assert.equal(s.connectionStatus,"unknown");
 });

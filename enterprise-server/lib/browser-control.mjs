@@ -49,7 +49,7 @@ export class BrowserControl {
     if (!current || current.expires <= Date.now()) fail("会话已失效，请重新登录", 401);
     if (!device || device.revokedAt || device.clientType !== "chrome" || device.employeeId !== session.employeeId) fail("浏览器设备已停用", 403);
     let assigned;
-    try { assigned = await this.service.assignedNodes(t, session.employeeId); }
+    try { assigned = await this.service.assignedNodes(t, session.employeeId, "chrome"); }
     catch (error) {
       if (error.status === 403 && error.message === "没有获授权的已发布节点") fail("暂无获授权的已发布线路，请管理员分配资源后同步", 409);
       throw error;

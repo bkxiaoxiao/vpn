@@ -65,6 +65,52 @@ test("client pool metadata preserves shared membership, filters current grants a
   await assert.rejects(s.clientPolicy(session), { status: 403 });
 });
 
+test("explicit pool client scope isolates published desktop and Chrome grants independently of pool names", async t => {
+  const {s,db,r,p,a}=await setup(t), nodes=(await s.bootstrap()).resources[0].nodeDetails;
+  const shared=await s.pool({name:"Chrome",nodeSelections:[{resourceId:r.id,nodeIds:[nodes[0].id]}]},p.id,"test");
+  assert.equal(shared.clientScope,"all");
+  const browser=await s.pool({name:"任意浏览器池名",clientScope:"chrome",nodeSelections:[{resourceId:r.id,nodeIds:[nodes[1].id]}]},null,"test");
+  const desktop=await s.pool({name:"桌面",clientScope:"desktop",nodeSelections:[{resourceId:r.id,nodeIds:[nodes[2].id]}]},null,"test");
+  await s.employee({...a,poolIds:[shared.id,browser.id,desktop.id]},a.id,"test");
+  await s.publish({note:"按客户端分发"},"test");
+  const assigned=type=>db.tx(tx=>s.assignedNodes(tx,a.id,type));
+  assert.deepEqual((await assigned("desktop")).nodes.map(n=>n.name).sort(),["NewYork","Tokyo"]);
+  assert.deepEqual((await assigned("chrome")).nodes.map(n=>n.name).sort(),["London","Tokyo"]);
+  const device=await s.createDevice(a.id,{name:"Mac",platform:"macOS"},"test");
+  const native=await s.clientPolicy({deviceId:device.deviceId,authMethod:"feishu",feishuAt:Date.now()});
+  assert.deepEqual(native.resourcePools.map(p=>p.id).sort(),[shared.id,desktop.id].sort());
+  assert.ok(!JSON.stringify(native).includes("London"));
+  await s.employee({...a,poolIds:[desktop.id]},a.id,"test");
+  await assert.rejects(assigned("chrome"),{status:403});
+  assert.equal((await assigned("desktop")).nodes.length,1);
+});
+
+test("scope narrowing gates old snapshots and rollbacks while widening requires a new publication", async t => {
+  const {s,db,r,p,a}=await setup(t);
+  const original=await s.publish({note:"历史通用池"},"test");
+  const scoped=await s.pool({...p,clientScope:"chrome"},p.id,"test");
+  await assert.rejects(db.tx(tx=>s.assignedNodes(tx,a.id,"desktop")),{status:403});
+  assert.equal((await db.tx(tx=>s.assignedNodes(tx,a.id,"chrome"))).nodes.length,3);
+  await s.publish({note:"浏览器专用"},"test");
+  await s.publish({note:"回滚不能扩大客户端范围",rollbackId:original.id},"test");
+  await assert.rejects(db.tx(tx=>s.assignedNodes(tx,a.id,"desktop")),{status:403});
+  await s.publish({note:"再次发布专用"},"test");
+  const widened=await s.pool({...scoped,clientScope:"all"},p.id,"test");
+  await assert.rejects(db.tx(tx=>s.assignedNodes(tx,a.id,"desktop")),{status:403});
+  await s.publish({note:"明确扩大范围"},"test");
+  assert.equal((await db.tx(tx=>s.assignedNodes(tx,a.id,"desktop"))).nodes.length,3);
+  const preserved=await s.pool({name:"旧版调用不重置范围",sourceIds:[r.id]},p.id,"test");
+  assert.equal(preserved.clientScope,widened.clientScope);
+  await s.pool({...preserved,clientScope:"chrome"},p.id,"test");
+  assert.equal((await s.pool({name:"旧版仍保持Chrome",sourceIds:[r.id]},p.id,"test")).clientScope,"chrome");
+  const before=await db.get("pools",p.id);
+  for(const clientScope of [null,"invalid",["chrome"],{}]) {
+    await assert.rejects(s.pool({...before,clientScope},p.id,"test"));
+    assert.deepEqual(await db.get("pools",p.id),before);
+  }
+  await assert.rejects(db.tx(tx=>s.assignedNodes(tx,a.id,"all")));
+});
+
 test("gateway policy exposes one measurable gateway rather than inventing independently testable upstream routes", async (t) => {
   const { s, db, a } = await setup(t);
   const g = await s.addGateway({ name: "Gateway", host: "gateway.example.com" }, "test");

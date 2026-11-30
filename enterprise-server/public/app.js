@@ -215,7 +215,7 @@ function pools() {
       "按节点组合资源池，再按员工或部门分配。",
       button("创建资源池", "new-pool", "plus", true),
     ) +
-    `<div class="pool-cards">${state.pools.map((p) => `<article class="panel pool-card"><div class="pool-card-head"><span class="pool-square">◎</span>${badge(p.sourceIds.length + " 个来源", "neutral")}</div><h2>${esc(p.name)}</h2><p>${esc(p.desc) || "未填写用途说明"}</p><div class="pool-meta"><span><b>${p.count}</b><small>当前节点</small></span><span><b>${p.members}</b><small>已授权员工</small></span></div><button class="btn" data-pool="${p.id}">管理资源池 ${icon("arrow")}</button></article>`).join("")}</div>${!state.pools.length ? `<section class="panel">${empty("尚未创建资源池", "new-pool", "创建第一个资源池")}</section>` : ""}`
+    `<div class="pool-cards">${state.pools.map((p) => `<article class="panel pool-card"><div class="pool-card-head"><span class="pool-square">◎</span>${badge(({ all: "全部客户端", desktop: "仅桌面客户端", chrome: "仅 Chrome 扩展" })[p.clientScope || "all"] || "范围无效", "neutral")}${badge(p.sourceIds.length + " 个来源", "neutral")}</div><h2>${esc(p.name)}</h2><p>${esc(p.desc) || "未填写用途说明"}</p><div class="pool-meta"><span><b>${p.count}</b><small>当前节点</small></span><span><b>${p.members}</b><small>已授权员工</small></span></div><button class="btn" data-pool="${p.id}">管理资源池 ${icon("arrow")}</button></article>`).join("")}</div>${!state.pools.length ? `<section class="panel">${empty("尚未创建资源池", "new-pool", "创建第一个资源池")}</section>` : ""}`
   );
 }
 function employeeTable() {
@@ -352,7 +352,7 @@ function editPool(p) {
   modal(
     p ? "管理资源池" : "创建资源池",
     "选择可用于该资源池的来源，员工授权请在员工页面管理。",
-    `${field("资源池名称", "name", p?.name)}${field("用途说明", "desc", p?.desc, "text", false)}${checks("资源来源", "sourceIds", state.resources, p?.sourceIds || [])}`,
+    `${field("资源池名称", "name", p?.name)}${field("用途说明", "desc", p?.desc, "text", false)}${select("适用客户端", "clientScope", [["all", "全部客户端"], ["desktop", "仅 macOS / Windows 客户端"], ["chrome", "仅 Chrome 扩展"]], p?.clientScope || "all")}${checks("资源来源", "sourceIds", state.resources, p?.sourceIds || [])}`,
     "保存资源池",
     (d) =>
       done(
@@ -361,6 +361,7 @@ function editPool(p) {
         {
           name: d.get("name"),
           desc: d.get("desc"),
+          clientScope: d.get("clientScope"),
           sourceIds: d.getAll("sourceIds"),
         },
         "资源池已保存；发布新版本后更新节点快照",

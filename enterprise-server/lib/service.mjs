@@ -1,6 +1,6 @@
 import { id, now, hash, text, fail, publicEmployee } from "./security.mjs";
 import { fetchSubscriptionDetails as fetchSubscription } from "./subscriptions.mjs";
-import { poolNodes, validateSelections, validateResourceOrder } from "./resource-selection.mjs";
+import { poolNodes, poolAllowsClient, validateSelections, validateResourceOrder } from "./resource-selection.mjs";
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
 import { ResourceManager, resourceView } from "./resource-management.mjs";
 
@@ -59,6 +59,7 @@ export class ControlService {
       deletedResources: resources.filter(r => r.deletedAt).map(r => ({ id:r.id, name:r.name, vendor:r.vendor, version:r.version || 0, deletedAt:r.deletedAt })),
       pools: pools.map((p) => ({
         ...p,
+        clientScope: p.clientScope === undefined ? "all" : p.clientScope,
         count: new Set(poolNodes(p, resources, this.vault).map((n) => n.id)).size,
         members: employees.filter((e) => e.poolIds.includes(p.id)).length,
       })),
@@ -108,6 +109,10 @@ export class ControlService {
   }
   async pool(body, poolId, actor) {
     return this.db.tx(async (t) => {
+      const old = poolId ? await t.get("pools", poolId) : null;
+      if (poolId && !old) fail("资源池不存在", 404);
+      const clientScope = body.clientScope === undefined ? old?.clientScope ?? "all" : body.clientScope;
+      if (!["all", "desktop", "chrome"].includes(clientScope)) fail("资源池适用客户端无效");
       const resources = (await t.list("resources")).filter(r => !r.deletedAt);
       const sourceIds = Array.isArray(body.sourceIds)
         ? [...new Set(body.sourceIds)]
@@ -123,11 +128,11 @@ export class ControlService {
         id: poolId || id(),
         name: text(body.name, "资源池名称", 100),
         desc: String(body.desc || "").slice(0, 300),
+        clientScope,
         resourceOrder,
         sourceIds: nodeSelections ? nodeSelections.map((s) => s.resourceId) : sourceIds,
         ...(nodeSelections ? { nodeSelections } : {}),
       };
-      if (poolId && !(await t.get("pools", poolId))) fail("资源池不存在", 404);
       await t.put("pools", p.id, p);
       await this.audit(t, "保存资源池", p.name, actor);
       return p;
@@ -382,7 +387,8 @@ export class ControlService {
       return { id: r.id, revision };
     });
   }
-  async assignedNodes(t, employeeId) {
+  async assignedNodes(t, employeeId, clientType = "desktop") {
+    if (!["desktop", "chrome"].includes(clientType)) fail("客户端类型无效");
     const employee = await t.get("employees", employeeId);
     if (!employee?.enabled) fail("员工未授权", 403);
     const releases = (await t.list("releases")).sort(
@@ -393,13 +399,16 @@ export class ControlService {
       snapshot = this.vault.open(release.encrypted),
       currentPools = await t.list("pools");
     const granted = new Set(
-      employee.poolIds.filter((p) => currentPools.some((x) => x.id === p)),
+      employee.poolIds.filter((p) => currentPools.some((x) => x.id === p && poolAllowsClient(x, clientType))),
     );
     const resources = await t.list("resources");
     const removed = new Map(resources.map(r => [r.id, { deleted: !!r.deletedAt, nodes: this.vault.open(r.encrypted).removedNodes || {} }]));
     // Published data stays immutable. Explicit deletions also gate old releases
     // and rollbacks so removed credentials cannot be delivered again.
-    const pools = snapshot.filter(p => granted.has(p.id)).map(p => ({ ...p,
+    // Current scope can narrow old snapshots immediately; rollback must never
+    // disclose Chrome-only credentials to a desktop client. Widening still
+    // requires an applicable published snapshot and the employee's grant.
+    const pools = snapshot.filter(p => granted.has(p.id) && poolAllowsClient(p, clientType)).map(p => ({ ...p,
       nodes: p.nodes.filter(n => { const source = removed.get(n.resourceId); return !source?.deleted && !source?.nodes[n.id]; })
     })).filter(p => p.nodes.length);
     const nodes = pools.flatMap((p) => p.nodes);

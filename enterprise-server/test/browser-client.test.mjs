@@ -159,3 +159,26 @@ test("direct bindings renew, reflect changed credentials and disappear on route 
   assert.equal((await a.request("/api/client/policy",undefined,native.token)).status,200);
   await a.request("/api/browser/logout",{},login.token);assert.equal((await a.db.list("browserDirectConnections")).length,0);
 });
+
+test("Chrome-only pool never reaches native policy and desktop-only pool cannot be selected by Chrome",async t=>{
+  const a=await fixture(t), browser=await a.login(), native=await a.login("B",randomUUID(),true);
+  const only=async(name,scope,host)=>{
+    const resource=await a.service.addResource({name,vendor:"test",content:JSON.stringify({outbounds:[{type:"http",tag:name,server:host,server_port:8080,password:name+"-secret"}]})},"test");
+    return a.service.pool({name,clientScope:scope,sourceIds:[resource.id]},null,"test");
+  };
+  const chromePool=await only("BrowserOnly","chrome","browser-only.example.com"), desktopPool=await only("DesktopOnly","desktop","desktop-only.example.com");
+  for(const employee of a.employees) await a.service.employee({...employee,poolIds:[a.pool.id,chromePool.id,desktopPool.id]},employee.id,"test");
+  await a.service.publish({note:"Client scopes"},"test");
+  const cp=await(await a.request("/api/browser/direct/policy",undefined,browser.token)).json();
+  assert.deepEqual(cp.resourcePools.map(p=>p.id).sort(),[a.pool.id,chromePool.id].sort());
+  assert.deepEqual(cp.routes.map(n=>n.name).sort(),["A","B","BrowserOnly"]);
+  assert.ok(!JSON.stringify(cp).includes("DesktopOnly"));
+  const np=await(await a.request("/api/client/policy",undefined,native.token)).json();
+  assert.deepEqual(np.resourcePools.map(p=>p.id).sort(),[a.pool.id,desktopPool.id].sort());
+  assert.ok(!JSON.stringify(np).includes("BrowserOnly"));
+  assert.ok(!JSON.stringify(np).includes("browser-only.example.com"));
+  const forbidden=(await a.service.bootstrap()).resources.find(r=>r.name==="DesktopOnly").nodeDetails[0].id;
+  assert.equal((await a.request("/api/browser/direct/connect",{routeId:forbidden},browser.token)).status,409);
+  const allowed=cp.routes.find(r=>r.name==="BrowserOnly");
+  assert.equal((await a.request("/api/browser/direct/connect",{routeId:allowed.id},browser.token)).status,200);
+});

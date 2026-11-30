@@ -185,7 +185,8 @@ editPool = function (p) {
     !state.resources.find((r) => r.id === s.resourceId)?.nodeDetails?.some((n) => n.id === id)).length, 0);
   modal(p ? "管理资源池" : "创建资源池", "勾选要分配的节点，可跨订阅组合；未勾选的节点不会加入。",
     `${field("资源池名称", "name", p?.name)}${field("用途说明", "desc", p?.desc, "text", false)}
-    <p class="form-hint">保存为明确的节点清单，订阅后续新增节点需要另行勾选。保存后发布新版本，客户端才会同步更新。</p>
+    ${select("适用客户端", "clientScope", [["all", "全部客户端"], ["desktop", "仅 macOS / Windows 客户端"], ["chrome", "仅 Chrome 扩展"]], p?.clientScope || "all")}
+    <p class="form-hint">客户端范围与员工授权同时生效。缩小范围会停止向对应客户端下发；扩大范围和节点修改需发布新版本。保存为明确的节点清单，订阅新增节点需要另行勾选。</p>
     ${stale ? `<p class="form-hint">有 ${stale} 个已选节点被上游移除或更换；本次保存将移除失效选择。</p>` : ""}
     <label class="field"><span>搜索节点、服务器或订阅</span><input id="pool-node-search" type="search" placeholder="输入关键词筛选"></label>
     <div class="pool-order-toolbar"><span>拖动分组标题调整线路顺序，也可用 ↑ ↓ 按钮。</span><span><button type="button" class="text-link" data-pool-fold="collapse">全部折叠</button><button type="button" class="text-link" data-pool-fold="expand">全部展开</button></span></div>
@@ -201,7 +202,7 @@ editPool = function (p) {
     "保存资源池", (d) => {
       const resourceOrder = poolGroups().map(group => group.dataset.poolSource);
       const nodeSelections = resourceOrder.map(id => ({ resourceId:id, nodeIds:d.getAll("nodeKeys").filter(key => key.startsWith(id+":")).map(key => key.slice(id.length+1)) })).filter(s => s.nodeIds.length);
-      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), nodeSelections, resourceOrder }, "资源池顺序已保存；请发布新版本同步到客户端");
+      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), clientScope: d.get("clientScope"), nodeSelections, resourceOrder }, "资源池已保存；请发布新版本同步到客户端");
     });
   $("#overlay .modal").classList.add("wide-modal"); updateNodeCount();
 };

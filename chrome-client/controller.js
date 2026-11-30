@@ -1,3 +1,6 @@
+import { PoolLatency, PROBE_HOST } from "./latency.js";
+import { createToolbarIcons } from "./toolbar.js";
+
 export const DEFAULT_SERVER = "https://vpn-243359801139.asia-east1.run.app";
 export const SESSION_KEY = "relayBrowserSession";
 export const PREFERENCES_KEY = "relayBrowserPreferences";
@@ -12,7 +15,8 @@ const normalizeHost = value => String(value || "").toLowerCase().replace(/^\[|\]
 const future = (value, now) => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) > now;
 const emptySession = () => ({ token: null, name: "未登录", deviceId: null, expiresAt: null, policy: null,
   selectedPoolId: "", selectedRouteId: "", activeRouteId: "", proxy: null, connected: false,
-  connectionStatus: "unknown", lastNetworkError: "", message: "请通过飞书登录，同步管理员分配的线路。" });
+  connectionStatus: "unknown", lastNetworkError: "", latencies: {}, probeInterrupted: false, probeTabId: null, probeTabToken: null,
+  message: "请通过飞书登录，同步管理员分配的线路。" });
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export function serverURL(value) {
@@ -67,22 +71,27 @@ export function validateProxy(value, policy, now = Date.now()) {
   return { scheme: value.scheme, host, port: value.port, username, password, fingerprint: value.fingerprint, expiresAt: value.expiresAt };
 }
 
-export function proxyConfig(proxy, server, extensionId) {
+export function proxyConfig(proxy, server, extensionId, probe) {
   const direct = [new URL(server).hostname, "accounts.feishu.cn", "open.feishu.cn", `${extensionId}.chromiumapp.org`];
   const marker = `// Relay browser direct proxy ${extensionId}\n// Binding ${JSON.stringify(proxy.fingerprint || "")}`;
   const authority = proxy.host.includes(":") ? `[${proxy.host}]:${proxy.port}` : `${proxy.host}:${proxy.port}`;
   const scheme = { http: "PROXY", https: "HTTPS", socks4: "SOCKS4", socks5: "SOCKS5" }[proxy.scheme];
   if (!scheme) throw new ClientFailure("Chrome 不支持此代理协议。");
-  return { mode: "pac_script", pacScript: { mandatory: true, data: `${marker}\nfunction FindProxyForURL(url, host) {\n  var direct = ${JSON.stringify(direct)};\n  for (var i = 0; i < direct.length; i++) if (host.toLowerCase() === direct[i]) return "DIRECT";\n  return ${JSON.stringify(`${scheme} ${authority}`)};\n}` } };
+  const probeAuthority = probe && (probe.host.includes(":") ? `[${probe.host}]:${probe.port}` : `${probe.host}:${probe.port}`);
+  const probeScheme = probe && { http: "PROXY", https: "HTTPS", socks4: "SOCKS4", socks5: "SOCKS5" }[probe.scheme];
+  if (probe && !probeScheme) throw new ClientFailure("不支持此测速代理协议。");
+  const probeRule = probe ? `  // Relay latency probe ${JSON.stringify(probe.probeToken || "")}\n  if (host.toLowerCase() === ${JSON.stringify(PROBE_HOST)}) return ${JSON.stringify(`${probeScheme} ${probeAuthority}`)};\n` : "";
+  return { mode: "pac_script", pacScript: { mandatory: true, data: `${marker}\nfunction FindProxyForURL(url, host) {\n${probeRule}  var direct = ${JSON.stringify(direct)};\n  for (var i = 0; i < direct.length; i++) if (host.toLowerCase() === direct[i]) return "DIRECT";\n  return ${JSON.stringify(`${scheme} ${authority}`)};\n}` } };
 }
 
 export class BrowserController {
   // Worker fetch requires its global receiver; storing the bare function and
   // calling this.fetcher() instead throws Illegal invocation before networking.
-  constructor(chromeAPI, { fetcher = (...args) => globalThis.fetch(...args), now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-    this.chrome = chromeAPI; this.fetcher = fetcher; this.now = now; this.sleep = sleep;
+  constructor(chromeAPI, { fetcher = (...args) => globalThis.fetch(...args), now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), iconFactory = createToolbarIcons } = {}) {
+    this.chrome = chromeAPI; this.fetcher = fetcher; this.now = now; this.sleep = sleep; this.iconFactory = iconFactory;
     this.session = emptySession(); this.preferences = null; this.generation = 0; this.busy = false; this.initializing = null;
     this.authAttempts = new Map(); this.navigationRequests = new Map(); this.maintenanceRunning = false;
+    this.latency = new PoolLatency(this);
   }
   initialize() {
     return this.initializing ||= (async () => {
@@ -103,11 +112,44 @@ export class BrowserController {
         await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = "";
         this.session.message = "配置授权已过期，登录已保留，请同步后重新连接。";
       }
+      if (this.session.probeInterrupted) {
+        const current = await this.chrome.proxy.settings.get({ incognito: false });
+        if (this.session.connected && this.session.proxy && current.levelOfControl === "controlled_by_this_extension"
+            && current.value?.pacScript?.data?.includes("// Relay latency probe")) await this.setProxy(this.session.proxy);
+        if (Number.isInteger(this.session.probeTabId)) {
+          const tab = await this.chrome.tabs.get(this.session.probeTabId).catch(() => null);
+          let ownTab = tab?.url === "about:blank";
+          try { const url = new URL(tab?.url); ownTab ||= url.hostname === PROBE_HOST && url.pathname === "/generate_204" && this.session.probeTabToken && url.searchParams.get("relay_probe")?.startsWith(this.session.probeTabToken + "."); } catch {}
+          if (ownTab) await this.chrome.tabs.remove(this.session.probeTabId).catch(() => {});
+        }
+        this.session.probeInterrupted = false; this.session.probeTabId = null; this.session.probeTabToken = null;
+      }
+      if (this.session.connected && !cached?.connectionStatus) this.session.message = this.connectionMessage();
       await this.persist();
       await this.chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
     })();
   }
-  async persist() { await this.chrome.storage.session.set({ [SESSION_KEY]: this.session }); }
+  async persist() { await this.chrome.storage.session.set({ [SESSION_KEY]: this.session }); await this.refreshToolbarIcon(); }
+  refreshToolbarIcon() {
+    if (!this.chrome.action?.setIcon) return Promise.resolve();
+    // Serialize icon updates so a delayed ownership check cannot turn the icon
+    // green again after a disconnect or logout.
+    return this.toolbarUpdate = (this.toolbarUpdate || Promise.resolve()).catch(() => {}).then(async () => {
+      const eligible = () => this.session.connected && this.session.connectionStatus === "verified" && this.session.proxy
+        && future(this.session.policy?.expiresAt, this.now());
+      let active = false;
+      if (eligible()) {
+        const current = await this.chrome.proxy.settings.get({ incognito: false });
+        active = Boolean(eligible() && current.levelOfControl === "controlled_by_this_extension"
+          && [this.proxyConfiguration(this.session.proxy).pacScript.data, this.latency.run?.temporary?.pacScript.data].includes(current.value?.pacScript?.data));
+      }
+      if (this.toolbarIconState === active) return;
+      const imageData = this.iconFactory(active);
+      if (!imageData) return;
+      await this.chrome.action.setIcon({ imageData }); this.toolbarIconState = active;
+      await this.chrome.action.setTitle?.({ title: active ? "Relay · 线路已验证" : "Relay · 未连接或线路尚未验证" });
+    }).catch(() => {});
+  }
   async request(path, { body, token = this.session.token, timeout = 20000, serverAddress = this.preferences.serverAddress } = {}) {
     const headers = { accept: "application/json" };
     if (token) headers.authorization = `Bearer ${token}`;
@@ -131,8 +173,9 @@ export class BrowserController {
     if (current.levelOfControl === "controlled_by_this_extension" && current.value?.pacScript?.data === proxyConfig(proxy, serverAddress, this.chrome.runtime.id).pacScript.data)
       await this.clearProxy();
   }
-  async setProxy(proxy, serverAddress = this.preferences.serverAddress) {
-    const value = proxyConfig(proxy, serverAddress, this.chrome.runtime.id);
+  proxyConfiguration(proxy, serverAddress = this.preferences.serverAddress, probe) { return proxyConfig(proxy, serverAddress, this.chrome.runtime.id, probe); }
+  async setProxy(proxy, serverAddress = this.preferences.serverAddress, probe) {
+    const value = this.proxyConfiguration(proxy, serverAddress, probe);
     const current = await this.chrome.proxy.settings.get({ incognito: false });
     if (!["controllable_by_this_extension", "controlled_by_this_extension"].includes(current.levelOfControl))
       throw new ClientFailure("Chrome 代理正由其他扩展或企业策略控制，请先解除冲突。");
@@ -143,6 +186,7 @@ export class BrowserController {
   }
   async lock(message) {
     this.generation++; this.authAttempts.clear(); this.navigationRequests.clear();
+    this.latency.cancel();
     this.session = emptySession(); this.session.message = message;
     try { await this.clearProxy(); } catch { this.session.message += " 请检查 Chrome 扩展代理权限。"; }
     await this.persist();
@@ -159,7 +203,7 @@ export class BrowserController {
   }
   async action(fn) {
     await this.initialize();
-    if (this.busy) throw new ClientFailure("另一项操作正在进行，请稍候。");
+    if (this.busy || this.latency.running) throw new ClientFailure("另一项操作正在进行，请稍候或先断开连接以停止测速。");
     const epoch = this.generation; this.busy = true;
     try { await fn(epoch); } catch (error) { if (epoch === this.generation) await this.handleFailure(error); }
     finally { if (epoch === this.generation) this.busy = false; }
@@ -306,6 +350,7 @@ export class BrowserController {
     });
   }
   async disconnect() {
+    await this.latency.cancel();
     return this.action(async () => {
       await this.clearProxy(); this.session.connected = false; this.session.proxy = null; this.session.activeRouteId = ""; this.authAttempts.clear(); this.navigationRequests.clear();
       this.session.message = "已断开，Chrome 已恢复原有代理设置。"; await this.persist();
@@ -314,12 +359,15 @@ export class BrowserController {
   }
   async logout() {
     await this.initialize(); const token = this.session.token; this.busy = false;
+    // Drain an in-flight Chrome settings.set before the final clear, so a
+    // delayed probe callback cannot re-enable the proxy after logout.
+    await this.latency.cancel();
     await this.lock("已退出飞书登录，浏览器代理已恢复。");
     if (token) await this.request("/api/browser/logout", { token, body: {}, timeout: 3000 }).catch(() => {});
     return this.publicState();
   }
   async maintain() {
-    await this.initialize(); if (!this.session.token || this.busy || this.maintenanceRunning) return;
+    await this.initialize(); if (!this.session.token || this.busy || this.latency.running || this.maintenanceRunning) return;
     const epoch = this.generation; this.maintenanceRunning = true;
     try { await this.synchronize(epoch); } catch (error) { if (epoch === this.generation) await this.handleFailure(error); }
     finally { this.maintenanceRunning = false; }
@@ -329,6 +377,8 @@ export class BrowserController {
   }
   async proxyCredentials(details) {
     await this.initialize();
+    const probeCredentials = this.latency.credentials(details);
+    if (probeCredentials !== null) return probeCredentials;
     const proxy = this.session.proxy;
     if (!this.session.connected || !proxy || !this.session.token || !this.session.policy || Date.parse(this.session.policy.expiresAt) <= this.now()
         || !["http", "https"].includes(proxy.scheme) || (!proxy.username && !proxy.password)
@@ -347,6 +397,7 @@ export class BrowserController {
   }
   async observeNavigationStart(details) {
     await this.initialize();
+    if (this.latency.observeStart(details)) return;
     if (details.type !== "main_frame" || details.tabId < 0 || !this.session.connected || !this.session.proxy || !this.session.token
         || !future(this.session.policy?.expiresAt, this.now())) return;
     let url;
@@ -359,6 +410,7 @@ export class BrowserController {
   }
   async observeNavigationResult(details) {
     await this.initialize();
+    if (this.latency.observeResult(details)) return;
     const key = String(details.requestId), binding = this.navigationRequests.get(key);
     this.navigationRequests.delete(key);
     if (!binding || !this.session.connected || !this.session.token || binding.epoch !== this.generation
@@ -377,11 +429,29 @@ export class BrowserController {
     this.session.lastNetworkError = failed ? details.error : "";
     this.session.message = this.connectionMessage(); await this.persist();
   }
+  validateProbes(data, run) {
+    if (data?.mode !== "direct" || data.authentication !== "feishu" || data.deviceId !== this.session.deviceId
+        || data.revision !== this.session.policy?.revision || data.poolId !== run.poolId || !future(data.expiresAt, this.now())
+        || !Array.isArray(data.proxies) || data.proxies.length !== run.routeIds.length) throw new ClientFailure("测速授权配置已变化，请重新同步。");
+    const seen = new Set();
+    return data.proxies.map(item => {
+      if (!run.routeIds.includes(item.routeId) || seen.has(item.routeId)) throw new ClientFailure("测速包含未授权线路。");
+      seen.add(item.routeId);
+      const proxy = validateProxy(item.proxy, { connection: { enabled: true, ready: true, fingerprint: item.proxy?.fingerprint } }, this.now());
+      if (Date.parse(proxy.expiresAt) > Date.parse(data.expiresAt)) throw new ClientFailure("测速凭据期限无效。");
+      return { routeId: item.routeId, proxy };
+    });
+  }
+  async testPool() {
+    await this.latency.start();
+    return this.publicState();
+  }
   async publicState() {
     await this.initialize(); const s = this.session, policy = s.policy;
     return { serverAddress: this.preferences.serverAddress, authenticated: Boolean(s.token), name: s.name, busy: this.busy, connected: s.connected,
-      message: s.connected && !this.busy ? this.connectionMessage() : s.message,
+      message: s.message,
       connectionStatus: s.connected ? s.connectionStatus || "unknown" : "unknown",
+      probing: this.latency.running, probeProgress: this.latency.progress, latencies: s.latencies || {},
       revision: policy?.revision || null, resourcePools: policy?.resourcePools || [], routes: policy?.routes || [],
       excludedRoutes: policy?.excludedRoutes || [], mode: "direct",
       selectedPoolId: s.selectedPoolId, selectedRouteId: s.selectedRouteId, activeRouteId: s.connected ? s.activeRouteId : "" };

@@ -5,7 +5,7 @@ import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs"
 import { chromeProxy, chromeProxyIssue } from "./chrome-proxy.mjs";
 
 export const CHROME_EXTENSION_ID = "lkajbjlcaenibabpgelakmiobigccegk";
-export const browserPaths = /^\/api\/browser\/(?:auth\/(?:start|exchange)|session\/renew|policy|connect|select|disconnect|logout|direct\/(?:policy|connect|select|disconnect))$/;
+export const browserPaths = /^\/api\/browser\/(?:auth\/(?:start|exchange)|session\/renew|policy|connect|select|disconnect|logout|direct\/(?:policy|connect|select|disconnect|probes))$/;
 export function extensionIds(config) { return config.chromeExtensionIds || [CHROME_EXTENSION_ID]; }
 export function trustedExtension(origin, config) {
   return extensionIds(config).some(value => origin === "chrome-extension://" + value);
@@ -85,6 +85,28 @@ export class BrowserControl {
       return {...chromeProxy(node.outbound),fingerprint,expiresAt:new Date(expires).toISOString()};
     });
     return {...await this.directPolicy(session),proxy:result};
+  }
+  async directProbes(session, body) {
+    const poolId = text(body?.poolId, "资源池", 100);
+    return this.db.tx(async t => {
+      const state = await this.state(t, session, true);
+      const binding = await t.get("browserDirectConnections", session.id);
+      const active = binding && state.nodes.find(node => node.id === binding.routeId);
+      if (!binding || binding.deviceId !== session.deviceId || binding.expires <= Date.now() || !active || binding.fingerprint !== this.directFingerprint(active))
+        fail("请先连接有效线路，再测试资源池", 409);
+      const pool = state.pools.find(pool => pool.id === poolId);
+      if (!pool) fail("资源池未获授权、尚未发布或没有 Chrome 兼容线路", 409);
+      const byId = new Map(state.nodes.map(node => [node.id, node]));
+      const expiresAt = new Date(Math.min(session.expires, Date.now() + 120_000)).toISOString();
+      // Probe credentials are scoped to an existing grant and publication.
+      // Testing never selects a route, creates a lease, or renews the binding.
+      return { mode: "direct", authentication: "feishu", deviceId: session.deviceId,
+        revision: state.revision, poolId, expiresAt,
+        proxies: pool.routes.map(routeId => {
+          const node = byId.get(routeId);
+          return { routeId, proxy: { ...chromeProxy(node.outbound), fingerprint: this.directFingerprint(node), expiresAt } };
+        }) };
+    });
   }
   async directDisconnect(session) {
     this.requireBrowser(session);

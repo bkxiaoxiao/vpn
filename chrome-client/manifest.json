@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Relay 企业连接",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAty2oS/fBlfk1/yD2COCF6cMdwmhZGypztyRrMNjEN1AwF7sGDN5skp/y7qmgGjCbomdOPamatxID30FxIoPM0ZbcjXXnXYDRcPltdeBKs014/6ZSmf6Umxn8Zd7Le38Zj0iyP9GnEhlptwEe241VmRHxFwUdQ7xS+5L8vHHGr9DlOplWYuQmJQe9TBFeqiZcP67WfsqK17KRwZtA/ey7TdtiPAmQGJHB71TGE21M+EyOxe+e2TyobKVdtO9Fy1MdYMRSKKo/RIXdLimbYlcH6MitS8oXLXM4O69228Od3j5MqX/U90Froph9u/rz3pEpd4vV5862icB0ZWXQG6M0RQIDAQAB",
   "description": "通过飞书登录同步可直连的企业授权代理节点，仅代理当前 Chrome 配置文件的普通窗口。",

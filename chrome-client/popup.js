@@ -14,9 +14,14 @@ function options(select, items, chosen, empty) {
   for (const item of items) { const option = document.createElement("option"); option.value = item.id;option.textContent = item.label;select.append(option); }
   select.value = chosen || previous;
 }
+function latencyLabel(result) {
+  if (result?.status === "ok" && Number.isSafeInteger(result.delayMs) && result.delayMs >= 0) return `${result.delayMs} ms`;
+  return { failed: "不可用", timeout: "超时", skipped: "未测试" }[result?.status] || "未测";
+}
 function render(state) {
   current = state;
   const busy = localBusy || state.busy;
+  const probing = state.probing === true;
   const connection = state.connected ? ({
     verified: { title: "连接已就绪", badge: "● 已验证", description: "所选节点已通过浏览器访问验证。" },
     failed: { title: "线路暂不可用", badge: "隧道失败", description: "代理隧道建立失败，可切换线路或断开连接。" },
@@ -37,9 +42,13 @@ function render(state) {
   options($("pool"), state.resourcePools.map(pool => ({ id: pool.id, label: `${pool.name} · ${pool.routes.length} 条` })), state.selectedPoolId, "尚无已授权资源池");
   const pool = state.resourcePools.find(pool => pool.id === state.selectedPoolId);
   const routes = state.routes.filter(route => pool?.routes.includes(route.id));
-  options($("route"), routes.map(route => ({ id: route.id, label: route.name + (route.scheme || route.protocol ? ` · ${(route.scheme || route.protocol).toUpperCase()}` : "") })), state.selectedRouteId, "当前授权订阅中没有兼容节点");
-  $("pool").disabled = busy || !state.resourcePools.length;
-  $("route").disabled = busy || !routes.length;
+  options($("route"), routes.map(route => ({ id: route.id, label: route.name + (route.scheme || route.protocol ? ` · ${(route.scheme || route.protocol).toUpperCase()}` : "") + ` · ${latencyLabel(state.latencies?.[route.id])}` })), state.selectedRouteId, "当前授权订阅中没有兼容节点");
+  $("pool").disabled = busy || probing || !state.resourcePools.length;
+  $("route").disabled = busy || probing || !routes.length;
+  const total = Number.isSafeInteger(state.probeProgress?.total) && state.probeProgress.total > 0 ? state.probeProgress.total : routes.length;
+  const done = Number.isSafeInteger(state.probeProgress?.done) ? Math.max(0, Math.min(state.probeProgress.done, total)) : 0;
+  $("test").textContent = probing ? `检测中 ${done}/${total}` : "手动测延迟";
+  $("test").disabled = !state.connected || busy || probing || !routes.length;
   const active = state.routes.find(route => route.id === state.activeRouteId);
   $("activeRoute").hidden = !state.connected;
   $("activeRoute").textContent = active ? "当前连接：" + active.name + (pool?.routes.includes(active.id) ? "" : "（其他资源池）") : "";
@@ -49,16 +58,16 @@ function render(state) {
   $("login").disabled = busy;
   $("login").textContent = busy ? "正在等待飞书认证…" : "通过飞书登录";
   $("logout").disabled = false;
-  $("sync").disabled = busy;
+  $("sync").disabled = busy || probing;
   $("connect").hidden = state.connected;
-  $("connect").disabled = busy || !routes.length;
+  $("connect").disabled = busy || probing || !routes.length;
   $("disconnect").hidden = !state.connected;
-  $("disconnect").disabled = busy;
-  $("spinner").hidden = !busy && !(state.connected && state.connectionStatus === "checking");
+  $("disconnect").disabled = busy && !probing;
+  $("spinner").hidden = !busy && !probing && !(state.connected && state.connectionStatus === "checking");
   $("message").textContent = state.message;
 }
 async function act(type, data) {
-  if (localBusy && type !== "logout") return;
+  if (localBusy && !["logout", "disconnect"].includes(type)) return;
   localBusy = true;if (current) render(current);
   try { render(await request(type, data)); }
   catch (error) { if (current) current = { ...current, message: error.message };$("message").textContent = error.message; }
@@ -67,6 +76,7 @@ async function act(type, data) {
 $("login").addEventListener("click", () => act("login", { serverAddress: $("serverAddress").value }));
 $("logout").addEventListener("click", () => act("logout"));
 $("sync").addEventListener("click", () => act("sync"));
+$("test").addEventListener("click", () => act("test"));
 $("connect").addEventListener("click", () => act("connect"));
 $("disconnect").addEventListener("click", () => act("disconnect"));
 $("pool").addEventListener("change", () => act("pool", { poolId: $("pool").value }));

@@ -210,6 +210,7 @@ export async function createControlServer(config, options = {}) {
         browser.requireBrowser(session);
         if (m === "GET" && p === "/api/browser/direct/policy") return json(res,200,await browser.directPolicy(session));
         if (m === "POST" && ["/api/browser/direct/connect","/api/browser/direct/select"].includes(p)) return json(res,200,await browser.directConnect(session,(await readJson(req)).routeId));
+        if (m === "POST" && p === "/api/browser/direct/probes") return json(res,200,await browser.directProbes(session,await readJson(req)));
         if (m === "POST" && p === "/api/browser/direct/disconnect") return json(res,200,await browser.directDisconnect(session));
         if (m === "GET" && p === "/api/browser/policy") return json(res, 200, await browser.policy(session));
         if (m === "POST" && p === "/api/browser/session/renew") return json(res, 200, await browser.renew(session));

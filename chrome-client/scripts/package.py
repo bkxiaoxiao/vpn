@@ -14,7 +14,7 @@ folder = dist / name
 if folder.exists():
     shutil.rmtree(folder)
 folder.mkdir(parents=True)
-files = ['manifest.json', 'background.js', 'controller.js', 'popup.html', 'popup.css', 'popup.js', '安装与测试.txt']
+files = ['manifest.json', 'background.js', 'controller.js', 'latency.js', 'toolbar.js', 'popup.html', 'popup.css', 'popup.js', '安装与测试.txt']
 for name_in in files:
     shutil.copyfile(root / name_in, folder / name_in)
 archive = dist / f'{name}.zip'

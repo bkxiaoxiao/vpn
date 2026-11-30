@@ -27,7 +27,8 @@
     <section class="card resources" aria-labelledby="resourcesTitle">
       <div class="section-heading"><h2 id="resourcesTitle">企业线路</h2><span id="revision" class="muted"></span></div>
       <label for="pool">资源池</label><select id="pool"></select>
-      <label for="route">选择线路</label><select id="route"></select>
+      <label for="route">选择线路</label><div class="route-row"><select id="route"></select><button id="test" class="secondary" type="button" aria-describedby="probeHint">手动测延迟</button></div>
+      <p id="probeHint" class="hint probe-hint">测试当前资源池的 HTTPS 访问延迟；需先连接。</p>
       <p id="activeRoute" class="active-route" hidden></p>
       <div id="connectionMode" class="gateway-state"><span class="dot" aria-hidden="true"></span><span id="modeLabel">纯扩展直连，无需网关或桌面客户端</span></div>
       <div class="actions"><button id="sync" class="secondary" type="button">↻ 同步配置</button><button id="connect" class="primary" type="button">连接</button><button id="disconnect" class="primary" type="button" hidden>断开连接</button></div>

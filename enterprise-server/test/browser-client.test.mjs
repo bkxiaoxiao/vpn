@@ -182,3 +182,87 @@ test("Chrome-only pool never reaches native policy and desktop-only pool cannot 
   const allowed=cp.routes.find(r=>r.name==="BrowserOnly");
   assert.equal((await a.request("/api/browser/direct/connect",{routeId:allowed.id},browser.token)).status,200);
 });
+
+test("direct pool probes return compatible published proxy configs without changing the active binding or grants",async t=>{
+  const a=await fixture(t), login=await a.login();
+  const mixed=await a.service.addResource({name:"probe mixed",vendor:"test",content:JSON.stringify({outbounds:[
+    {type:"socks",tag:"ProbeSOCKS",server:"probe.example.com",server_port:1080},
+    {type:"socks",tag:"SecretSOCKS",server:"private.example.com",server_port:1080,username:"user",password:"incompatible-secret"},
+    {type:"vless",tag:"PrivateVLESS",server:"vless.example.com",server_port:443,uuid:"11111111-1111-1111-1111-111111111111"},
+  ]})},"test");
+  await a.service.pool({...a.pool,sourceIds:[a.resource.id,mixed.id]},a.pool.id,"test");
+  await a.service.publish({note:"probe pool"},"test");
+  const policy=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  const connected=await(await a.request("/api/browser/direct/connect",{routeId:policy.routes.find(n=>n.name==="A").id},login.token)).json();
+  const kinds=["browserDirectConnections","browserLeases","employees","pools","releases","devices","sessions"];
+  const before=await Promise.all(kinds.map(kind=>a.db.list(kind)));
+  const started=Date.now(), response=await a.request("/api/browser/direct/probes",{poolId:a.pool.id},login.token,{origin});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get("access-control-allow-origin"),origin);
+  const probes=await response.json();
+  assert.equal(probes.mode,"direct"); assert.equal(probes.authentication,"feishu");
+  assert.equal(probes.deviceId,login.deviceId); assert.equal(probes.revision,policy.revision); assert.equal(probes.poolId,a.pool.id);
+  assert.deepEqual(probes.proxies.map(p=>p.routeId),policy.resourcePools.find(p=>p.id===a.pool.id).routes);
+  assert.equal(probes.proxies.length,3);
+  const active=probes.proxies.find(p=>p.routeId===connected.connection.routeId);
+  assert.equal(active.proxy.password,"upstream-private"); assert.equal(active.proxy.fingerprint,connected.proxy.fingerprint);
+  assert.ok(probes.proxies.every(p=>p.proxy.expiresAt===probes.expiresAt));
+  assert.ok(Date.parse(probes.expiresAt)>=started+119000 && Date.parse(probes.expiresAt)<=Date.now()+120000);
+  assert.ok(!JSON.stringify(probes).includes("incompatible-secret"));
+  assert.ok(!JSON.stringify(probes).includes("PrivateVLESS"));
+  assert.deepEqual(await Promise.all(kinds.map(kind=>a.db.list(kind))),before);
+  const options=await fetch(a.config.base+"/api/browser/direct/probes",{method:"OPTIONS",headers:{origin,"access-control-request-headers":"authorization,content-type"}});
+  assert.equal(options.status,204); assert.equal(options.headers.get("access-control-allow-origin"),origin);
+});
+
+test("pool probes require an existing own direct connection and reject foreign, unpublished and desktop-only pools",async t=>{
+  const a=await fixture(t), login=await a.login(), native=await a.login("B",randomUUID(),true);
+  const probes=poolId=>a.request("/api/browser/direct/probes",{poolId},login.token,{origin});
+  assert.equal((await probes(a.pool.id)).status,409);
+  assert.equal((await a.request("/api/browser/direct/probes",{poolId:a.pool.id})).status,401);
+  assert.equal((await a.request("/api/browser/direct/probes",{poolId:a.pool.id},native.token)).status,403);
+  const foreign=await a.service.pool({name:"Other employee pool",clientScope:"chrome",sourceIds:[a.resource.id]},null,"test");
+  const desktop=await a.service.pool({name:"Native only",clientScope:"desktop",sourceIds:[a.resource.id]},null,"test");
+  await a.service.employee({...a.employees[0],poolIds:[a.pool.id,desktop.id]},a.employees[0].id,"test");
+  await a.service.publish({note:"probe boundaries"},"test");
+  const policy=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  await a.request("/api/browser/direct/connect",{routeId:policy.routes[0].id},login.token);
+  const unpublished=await a.service.pool({name:"Not yet published",clientScope:"chrome",sourceIds:[a.resource.id]},null,"test");
+  await a.service.employee({...a.employees[0],poolIds:[a.pool.id,desktop.id,unpublished.id]},a.employees[0].id,"test");
+  const before=await a.db.list("browserDirectConnections");
+  for(const poolId of [foreign.id,desktop.id,unpublished.id,"unknown"]) assert.equal((await probes(poolId)).status,409);
+  for(const poolId of [null,{},""]) assert.equal((await probes(poolId)).status,400);
+  assert.deepEqual(await a.db.list("browserDirectConnections"),before);
+  assert.equal((await probes(a.pool.id)).status,200);
+  await a.request("/api/browser/direct/disconnect",{},login.token);
+  assert.equal((await probes(a.pool.id)).status,409);
+});
+
+test("probe eligibility rechecks binding expiry, current credentials, grants, scope and device revocation",async t=>{
+  const a=await fixture(t), login=await a.login();
+  const policy=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  const connect=()=>a.request("/api/browser/direct/connect",{routeId:policy.routes[0].id},login.token);
+  const probes=()=>a.request("/api/browser/direct/probes",{poolId:a.pool.id},login.token);
+  await connect();
+  const original=(await a.db.list("browserDirectConnections"))[0];
+  for(const changed of [{...original,expires:Date.now()-1},{...original,fingerprint:"obsolete"},{...original,deviceId:"foreign-device"}]) {
+    await a.db.tx(t=>t.put("browserDirectConnections",original.id,changed));
+    assert.equal((await probes()).status,409);
+    assert.deepEqual(await a.db.get("browserDirectConnections",original.id),changed);
+  }
+  await connect();
+  await a.service.employee({...a.employees[0],poolIds:[]},a.employees[0].id,"test");
+  assert.equal((await probes()).status,409);
+  await a.service.employee(a.employees[0],a.employees[0].id,"test");
+  await a.service.pool({...a.pool,clientScope:"desktop"},a.pool.id,"test");
+  assert.equal((await probes()).status,409);
+  await a.service.pool({...a.pool,clientScope:"all"},a.pool.id,"test");
+  const session=(await a.db.list("sessions")).find(s=>s.deviceId===login.deviceId);
+  const expires=Date.now()+10000;
+  await a.db.tx(t=>t.put("sessions",session.id,{...session,expires}));
+  const bounded=await(await probes()).json();
+  assert.equal(Date.parse(bounded.expiresAt),expires);
+  assert.ok(bounded.proxies.every(p=>Date.parse(p.proxy.expiresAt)===expires));
+  await a.service.revokeDevice(login.deviceId,"test");
+  assert.equal((await probes()).status,401);
+});

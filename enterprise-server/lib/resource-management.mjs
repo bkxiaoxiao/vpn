@@ -3,6 +3,7 @@ import { parseNodes } from "./subscriptions.mjs";
 import { parseSubscriptionInfo } from "./subscription-info.mjs";
 import { clientCompatibility } from "./client-compatibility.mjs";
 import { chromeProxyIssue } from "./chrome-proxy.mjs";
+import { jmsNodeService } from "./jms-usage.mjs";
 
 export function effectiveNodes(data, includeRemoved = false) {
   return data.nodes.filter(n => includeRemoved || !data.removedNodes?.[n.id]).map(n => {
@@ -16,15 +17,18 @@ export function effectiveNodes(data, includeRemoved = false) {
       removedAt: data.removedNodes?.[n.id] || null };
   });
 }
-export function resourceView(resource, vault) {
+export function resourceView(resource, vault, jmsAccounts = []) {
   const { encrypted, ...r } = resource, data = vault.open(encrypted);
   const nodes = effectiveNodes(data, true);
   const publicNode = ({ id, name, protocol, server, port, outbound, modified, removedAt }) =>
     ({ id, name, protocol, server, port, modified, removedAt, compatibilityIssue: clientCompatibility(outbound),
-      chromeCompatible: !chromeProxyIssue(outbound), chromeIssue: chromeProxyIssue(outbound) });
+      jmsServiceId:jmsNodeService({id,name},data),chromeCompatible: !chromeProxyIssue(outbound), chromeIssue: chromeProxyIssue(outbound) });
   const active = nodes.filter(n => !n.removedAt);
+  const serviceIds=[...new Set(active.map(n=>jmsNodeService(n,data)).filter(Boolean))];
+  const jmsServices=serviceIds.map(serviceId=>({serviceId,nodeCount:active.filter(n=>jmsNodeService(n,data)===serviceId).length,
+    account:jmsAccounts.find(a=>a.serviceId===serviceId) || null}));
   return { ...r, version: r.version || 0, sourceType: data.sourceUrl ? "subscription" : "manual",
-    nodes: active.length, nodeCount: active.length, nodeDetails: active.map(publicNode),
+    nodes: active.length, nodeCount: active.length, nodeDetails: active.map(publicNode),jmsServices,
     removedNodes: nodes.filter(n => n.removedAt).map(publicNode), updated: r.updatedAt || "尚未同步" };
 }
 const unchanged = (current, old) => {

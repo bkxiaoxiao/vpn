@@ -3,10 +3,11 @@ import { fetchSubscriptionDetails as fetchSubscription } from "./subscriptions.m
 import { poolNodes, poolAllowsClient, validateSelections, validateResourceOrder } from "./resource-selection.mjs";
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
 import { ResourceManager, resourceView } from "./resource-management.mjs";
+import { JmsUsage, fetchJmsCounter } from "./jms-usage.mjs";
 
 export class ControlService {
-  constructor(db, vault, config, fetcher = fetchSubscription) {
-    Object.assign(this, { db, vault, config, fetcher });
+  constructor(db, vault, config, fetcher = fetchSubscription, jmsFetcher = fetchJmsCounter) {
+    Object.assign(this, { db, vault, config, fetcher, jmsFetcher });
   }
   async init() {
     await this.db.tx(async (t) => {
@@ -53,9 +54,11 @@ export class ControlService {
         .map((k) => this.db.list(k))
         .concat(this.db.get("settings", "main")),
     );
-    const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault));
+    const jmsAccounts = await this.jmsUsage.list();
+    const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault, jmsAccounts));
     return {
       resources: publicResources,
+      jmsAccounts,
       deletedResources: resources.filter(r => r.deletedAt).map(r => ({ id:r.id, name:r.name, vendor:r.vendor, version:r.version || 0, deletedAt:r.deletedAt })),
       pools: pools.map((p) => ({
         ...p,
@@ -84,6 +87,16 @@ export class ControlService {
     };
   }
   get resourceManager() { return new ResourceManager(this.db, this.vault, this.fetcher, this.audit.bind(this)); }
+  get jmsUsage() { return new JmsUsage(this.db,this.vault,this.jmsFetcher,this.audit.bind(this)); }
+  async inspectResource(resourceId,actor) {
+    const resource=await this.resourceManager.get(resourceId),data=this.vault.open(resource.encrypted);
+    const view=resourceView(resource,this.vault,await this.jmsUsage.list());
+    const jmsResults=await this.jmsUsage.refreshServices(view.jmsServices.map(s=>s.serviceId),actor);
+    const updatedJms=jmsResults.filter(s=>s.ok).map(s=>s.serviceId),failedJms=jmsResults.filter(s=>!s.ok).map(s=>s.serviceId);
+    if(!data.sourceUrl && view.jmsServices.some(s=>s.account))return {id:resourceId,subscriptionInfo:resource.subscriptionInfo,updatedJms,failedJms};
+    try {return {...await this.resourceManager.inspect(resourceId,actor),updatedJms,failedJms};}
+    catch(error) {if(!updatedJms.length || error.status!==502)throw error;return {id:resourceId,subscriptionInfo:resource.subscriptionInfo,updatedJms,failedJms,headerError:true};}
+  }
   async addResource(body, actor) { return this.resourceManager.add(body, actor); }
   async refreshResource(resourceId, actor) { return this.resourceManager.refresh(resourceId, actor); }
   async refreshAll(actor, { dueOnly = false } = {}) {
@@ -105,6 +118,8 @@ export class ControlService {
         results.push({ id: r.id, error: "订阅更新失败，已保留原配置" });
       }
     }
+    const jmsAccounts=await this.jmsUsage.list();
+    await this.jmsUsage.refreshServices(jmsAccounts.map(a=>a.serviceId),actor,{dueOnly,interval:settings.interval});
     return results;
   }
   async pool(body, poolId, actor) {

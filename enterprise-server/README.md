@@ -259,3 +259,13 @@ sing-box 1.13 不支持 SOCKS+TLS 出站。资源与发布快照保留原始 TLS
 `resourceOrder: [resourceId, ...]` 保存所有当前分组的顺序，包括未勾选组；`nodeSelections` 只保存勾选节点，按分组顺序排列。服务端验证排序中资源 ID 的有效性和唯一性，排序不能增加资源授权。节点按保存的 `nodeIds` 顺序发布，不会被上游刷新返回的节点顺序覆盖。旧资源池缺少排序字段时沿用 `nodeSelections` 或 `sourceIds` 顺序。
 
 保存只更新资源池草稿；发布后客户端的线路列表按订阅组顺序显示，回滚恢复对应版本的顺序。现有 macOS/Windows 客户端已按服务端线路数组展示，无需为排序单独升级。计量网关模式仍只显示网关入口，不将上游分组伪装成独立客户端线路。
+
+### JustMySocks 按 service 关联流量
+
+在资源详情中，系统从 `JMS-<service>@...` 节点名称识别服务 ID；本地重命名仍可回溯原节点。为某个 service 配置供应商 Bandwidth Counter API 链接后，所有订阅中匹配此 ID 的节点共享同一份查询缓存，不按节点重复累计，不把不同 service 的额度合并。其他 service 必须分别提供自己的查询链接。
+
+`POST /api/jms/accounts` 接收 `{serviceId, url}`，验证链接中的 service 一致并立即检测；`GET /api/jms/accounts` 和 `POST /api/jms/accounts/:serviceId/refresh` 分别读取安全状态和手动刷新。所有接口仅允许后台管理员。链接的查询密钥加密保存在 `jmsAccounts` 文档中，不回显、写入审计或下发到员工客户端；表单留空时可使用已保存链接重新检测。
+
+当前允许 `justmysocks.net` / `justmysocks6.net` 的 HTTPS `/members/getbwcounter.php?service=...&id=...`，验证全部 DNS 结果并固定公网地址，不跟随重定向，限制 10 秒超时和 64 KiB 响应。只解析有效整数 `monthly_bw_limit_b`、`bw_counter_b`、`bw_reset_day_of_month`，分别显示总量、已用、剩余与每月重置日；重置日不是到期日，该 API 未提供套餐到期时间。JMS 的 GB/TB 以十进制展示。
+
+“检测流量 / 到期信息”同时更新当前资源涉及的已关联 JMS 服务，即使转换订阅没有 `Subscription-Userinfo` 也可显示套餐数据；手动节点同样支持。现有订阅刷新任务会按服务去重刷新，检测失败保留上次成功数据并显示错误标记。关联与单独检测不会修改节点、资源池、发布版本或员工授权，无需数据库结构迁移。

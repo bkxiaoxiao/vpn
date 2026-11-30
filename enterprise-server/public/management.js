@@ -76,13 +76,13 @@ function nodeTable(nodes, resourceId) {
     const pools = state.pools.filter((p) => Array.isArray(p.nodeSelections)
       ? p.nodeSelections.some((s) => s.resourceId === resourceId && s.nodeIds.includes(n.id))
       : p.sourceIds.includes(resourceId));
-    return `<tr><td><strong>${esc(n.name)}</strong>${n.modified ? '<small>本地修改</small>' : ''}${n.compatibilityIssue ? `<br><small>${esc(n.compatibilityIssue)}</small>` : ''}</td><td>${esc(n.protocol)}${typeof n.chromeCompatible === "boolean" ? `<br><small title="${esc(n.chromeIssue || '协议可配置，连接质量需实际测试')}">${n.chromeCompatible ? 'Chrome 可直连' : 'Chrome 不支持'}</small>` : ''}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td><td><div class="resource-row-actions"><button type="button" class="text-link" data-edit-node="${n.id}" data-source="${resourceId}">编辑</button><button type="button" class="text-link danger-text" data-delete-node="${n.id}" data-source="${resourceId}">删除</button>${n.modified ? `<button type="button" class="text-link" data-reset-node="${n.id}" data-source="${resourceId}">重置修改</button>` : ''}</div></td></tr>`;
+    return `<tr><td><strong>${esc(n.name)}</strong>${n.jmsServiceId ? `<small>共享套餐 JMS-${esc(n.jmsServiceId)}</small>` : ''}${n.modified ? '<small>本地修改</small>' : ''}${n.compatibilityIssue ? `<br><small>${esc(n.compatibilityIssue)}</small>` : ''}</td><td>${esc(n.protocol)}${typeof n.chromeCompatible === "boolean" ? `<br><small title="${esc(n.chromeIssue || '协议可配置，连接质量需实际测试')}">${n.chromeCompatible ? 'Chrome 可直连' : 'Chrome 不支持'}</small>` : ''}</td><td>${esc(n.server)}</td><td>${esc(n.port)}</td><td>${pools.map((p) => esc(p.name)).join("、") || "尚未加入"}</td><td><div class="resource-row-actions"><button type="button" class="text-link" data-edit-node="${n.id}" data-source="${resourceId}">编辑</button><button type="button" class="text-link danger-text" data-delete-node="${n.id}" data-source="${resourceId}">删除</button>${n.modified ? `<button type="button" class="text-link" data-reset-node="${n.id}" data-source="${resourceId}">重置修改</button>` : ''}</div></td></tr>`;
   }));
 }
 resourcesTable = function (rows) {
   return resourceRows(rows) + rows.map((r) => `<details class="node-expander"><summary>${esc(r.name)} · 展开 ${r.nodeCount} 个节点${r.removedNodes?.length ? ` · 已删除 ${r.removedNodes.length} 个` : ''}</summary>${nodeTable(r.nodeDetails || [], r.id)}${removedNodeRows(r)}</details>`).join("");
 };
-function subscriptionSummary(r) {
+function subscriptionHeaderSummary(r) {
   const s = r.subscriptionInfo;
   const error = r.refreshErrorAt || r.infoErrorAt;
   if (!s) return `<span class="muted">${r.sourceType === 'manual' ? '手动节点，无订阅统计' : error ? '检测失败，请重试' : '尚未检测，请刷新订阅'}</span>`;
@@ -92,8 +92,21 @@ function subscriptionSummary(r) {
   const expiry = s.expiresAt ? `${Date.parse(s.expiresAt) < Date.now() ? '已到期' : '到期'}：${fmtDate(s.expiresAt)}` : s.noExpiry ? '上游标记不过期' : '到期：未提供';
   return `<strong>${esc(traffic)}</strong>${usage ? `<small>${esc(usage)}</small>` : ''}<small>${esc(expiry)}</small>${error ? '<small class="danger-text">检测失败，当前为上次数据</small>' : ''}`;
 }
+function subscriptionSummary(r) {
+  const services=r.jmsServices || [];
+  if(!services.length)return subscriptionHeaderSummary(r);
+  return `${r.subscriptionInfo?.available ? '<div class="jms-quota-source"><small>订阅响应头数据</small>'+subscriptionHeaderSummary(r)+'</div>' : ''}
+    <small>JMS 套餐独立统计，不按节点重复累计</small>${services.map(s=>{
+      const info=s.account?.info;
+      return `<div class="jms-quota-source"><strong>JMS-${esc(s.serviceId)} · ${s.nodeCount} 个节点共享</strong>${info ? `<small>剩余 ${jmsBytes(info.remainingBytes)} · 已用 ${jmsBytes(info.usedBytes)} / 总量 ${jmsBytes(info.totalBytes)}</small><small>每月 ${info.resetDay} 日重置 · 到期：该接口未提供</small><small>检测于 ${fmtDate(info.checkedAt)}</small>${s.account.lastErrorAt ? '<small class="danger-text">本次查询失败，显示上次数据</small>' : ''}` : '<small class="muted">尚未关联此服务的流量查询链接</small>'}</div>`;
+    }).join('')}`;
+}
+function jmsBytes(n) {
+  if(n===0)return '0 B';const units=['B','KB','MB','GB','TB'];const i=Math.min(4,Math.floor(Math.log(n)/Math.log(1000)));
+  return (n/1000**i).toFixed(i?2:0)+' '+units[i];
+}
 function resourceRows(rows) {
-  return table(['资源名称 / 供应商', '格式 / 节点', '剩余流量 / 到期', '最近同步', '操作'], rows.map(r => `<tr>
+  return table(['资源名称 / 供应商', '格式 / 节点', '流量 / 到期 / 重置', '最近同步', '操作'], rows.map(r => `<tr>
     <td><div class="resource-title"><span class="resource-icon">${icon('globe')}</span><span><strong>${esc(r.name)}</strong><small>${esc(r.vendor)} · ${esc(r.sourceType === 'subscription' ? '订阅' : '手动节点')}</small></span></div></td>
     <td>${esc(r.format)} · ${r.nodeCount} 个<small>${badge(r.status)}</small></td>
     <td class="subscription-summary">${subscriptionSummary(r)}</td><td>${fmtDate(r.updatedAt)}${r.subscriptionInfo?.checkedAt ? `<small>信息检测 ${fmtDate(r.subscriptionInfo.checkedAt)}</small>` : ''}</td>
@@ -106,10 +119,28 @@ function removedNodeRows(r) {
 function resourceDetails(r) {
   modal('资源与节点明细', esc(r.name), `<div class="resource-info-card subscription-summary">${subscriptionSummary(r)}<small>供应商返回的账户总量，以供应商账单为准。</small></div>
     <p class="guide-text">上游地址和节点密钥不回显。编辑后需发布新版本；删除会在后续配置下发时排除节点。节点删除与本地修改会在订阅刷新后保留。</p>
-    ${r.sourceType === 'subscription' ? `<button type="button" class="btn" data-inspect-resource="${r.id}">检测流量 / 到期信息</button><p class="form-hint">只更新供应商信息，不修改节点和配置发布。</p>` : ''}
+    ${r.sourceType === 'subscription' || r.jmsServices?.some(s=>s.account) ? `<button type="button" class="btn" data-inspect-resource="${r.id}">检测流量 / 到期信息</button><p class="form-hint">只更新供应商信息，不修改节点和配置发布。</p>` : ''}
+    ${(r.jmsServices || []).map(s=>`<div class="jms-account-row"><span>JMS-${esc(s.serviceId)}</span><button type="button" class="text-link" data-configure-jms="${s.serviceId}" data-source="${r.id}">${s.account ? '更新查询链接 / 检测' : '关联流量查询链接'}</button></div>`).join('')}
     ${nodeTable(r.nodeDetails || [], r.id)}${removedNodeRows(r)}`, null);
   $('#overlay .modal').classList.add('wide-modal');
 }
+function configureJms(r,serviceId) {
+  const configured=(r.jmsServices || []).find(s=>s.serviceId===serviceId)?.account;
+  modal('关联 JMS 服务流量',`JMS-${esc(serviceId)} · 按 service ID 自动匹配所有订阅中的节点`,
+    `${field('JMS 服务 ID','serviceId',serviceId).replace(' name=',' readonly name=')}
+    <label class="field"><span>Bandwidth Counter API 链接</span><input name="url" type="password" autocomplete="new-password" ${configured ? '' : 'required'} placeholder="${configured ? '已加密保存；留空可直接检测' : '粘贴供应商提供的完整 HTTPS 查询链接'}"><small>链接含查询密钥，加密保存在服务端，不回显。仅支持 justmysocks.net / justmysocks6.net 的 getbwcounter.php。</small></label>
+    <p class="form-hint">同一服务的多个节点共享一份套餐额度；不同 service 分开统计。重置日不是到期日。此操作不会改节点、资源池或配置发布。</p>`,
+    configured ? '保存 / 检测' : '关联并检测', async d=>{
+      const url=d.get('url').trim();
+      if(url)await api('/jms/accounts','POST',{serviceId,url});
+      else await api('/jms/accounts/'+serviceId+'/refresh','POST',{});
+      close();await reload();resourceDetails(state.resources.find(x=>x.id===r.id));notify('JMS-'+serviceId+' 流量已更新，已按 service ID 自动关联');
+    });
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-configure-jms]');if(!el)return;e.stopImmediatePropagation();
+  const r=state.resources.find(r=>r.id===el.dataset.source);if(r)configureJms(r,el.dataset.configureJms);
+},true);
 function resourceImpact(r, nodeId) {
   return state.pools.filter(p => Array.isArray(p.nodeSelections) ? p.nodeSelections.some(s => s.resourceId === r.id && (!nodeId || s.nodeIds.includes(nodeId))) : p.sourceIds.includes(r.id)).map(p => p.name);
 }
@@ -165,7 +196,7 @@ document.addEventListener('click', async e => {
     if (action === 'editResource') editResource(r);
     else if (action === 'editNode') editNode(r,n);
     else if (action === 'refreshResource') { el.disabled=true; await api('/resources/'+r.id+'/refresh','POST',{}); await reload(); notify('订阅与流量信息已刷新；节点变更需发布'); }
-    else if (action === 'inspectResource') { el.disabled=true; const result=await api('/resources/'+r.id+'/info/refresh','POST',{}); await reload(); resourceDetails(state.resources.find(x=>x.id===r.id)); notify(result.subscriptionInfo.available ? '已更新供应商流量与到期信息；节点未修改' : '供应商本次未提供流量或到期信息；节点未修改'); }
+    else if (action === 'inspectResource') { el.disabled=true; const result=await api('/resources/'+r.id+'/info/refresh','POST',{}); await reload(); resourceDetails(state.resources.find(x=>x.id===r.id)); notify(result.updatedJms?.length ? `已更新 JMS 服务 ${result.updatedJms.join('、')}${result.failedJms?.length ? '；部分服务失败，保留上次数据' : ''}${result.headerError ? '；订阅头检测失败' : ''}；节点未修改` : result.subscriptionInfo?.available ? '已更新供应商流量与到期信息；节点未修改' : result.failedJms?.length ? 'JMS 查询失败，保留上次数据；订阅未提供流量信息' : '供应商本次未提供流量或到期信息；节点未修改'); }
     else confirmResourceAction(r,action.startsWith('delete') ? 'delete' : action.startsWith('restore') ? 'restore' : 'reset',n);
   } catch (error) { notify(error.message); } finally { el.disabled=false; }
 },true);

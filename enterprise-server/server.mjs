@@ -16,7 +16,7 @@ export async function createControlServer(config, options = {}) {
       options.db ||
       (await openStore({ url: config.dbUrl, file: config.dbFile })),
     v = vault(config.dataKey),
-    service = new ControlService(db, v, config, options.fetcher),
+    service = new ControlService(db, v, config, options.fetcher, options.jmsFetcher),
     directory = new FeishuDirectory(
       db,
       v,
@@ -337,8 +337,14 @@ export async function createControlServer(config, options = {}) {
           await service.pool(await readJson(req), null, actor),
         );
       let match;
+      if (m === "GET" && p === "/api/jms/accounts")
+        return json(res,200,{accounts:await service.jmsUsage.list()});
+      if (m === "POST" && p === "/api/jms/accounts")
+        return json(res,200,await service.jmsUsage.save(await readJson(req),actor));
+      if (m === "POST" && (match=p.match(/^\/api\/jms\/accounts\/([1-9]\d{0,15})\/refresh$/)))
+        return json(res,200,await service.jmsUsage.refresh(match[1],actor));
       if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/info\/refresh$/)))
-        return json(res, 200, await service.resourceManager.inspect(match[1], actor));
+        return json(res, 200, await service.inspectResource(match[1], actor));
       if (m === "POST" && (match = p.match(/^\/api\/resources\/([^/]+)\/refresh$/)))
         return json(res, 200, await service.refreshResource(match[1], actor));
       if (m === "PUT" && (match = p.match(/^\/api\/resources\/([^/]+)$/)))

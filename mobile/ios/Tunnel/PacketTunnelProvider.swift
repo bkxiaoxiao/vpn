@@ -32,6 +32,7 @@ actor TunnelEngine {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let setup=LibboxSetupOptions();setup.basePath=directory.path;setup.workingPath=directory.path;setup.tempPath=directory.path
         var error:NSError?;guard LibboxSetup(setup,&error) else{throw error ?? RelayFailure("核心初始化失败") as NSError}
+        LibboxSetMemoryLimit(true)
         let c=CoreController(port:try Self.freePort(),secret:UUID().uuidString+UUID().uuidString,selector:"relay-"+UUID().uuidString);controller=c
         let content=try MobileConfig.make(policy:p,route:self.route,controller:c,host:a.base.host!)
         guard LibboxCheckConfig(content,&error) else{throw RelayFailure("线路配置未通过核心校验，请联系管理员")}

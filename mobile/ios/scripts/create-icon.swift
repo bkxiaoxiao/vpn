@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 // Original Relay vector mark, rendered as a build asset.
 let size=1024
-let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:size,pixelsHigh:size,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:size,pixelsHigh:size,bitsPerSample:8,samplesPerPixel:3,hasAlpha:false,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
 NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current=NSGraphicsContext(bitmapImageRep:image)
 NSColor(calibratedRed:32/255,green:116/255,blue:88/255,alpha:1).setFill();NSBezierPath(rect:NSRect(x:0,y:0,width:size,height:size)).fill()
 NSColor.white.setStroke();let arrow=NSBezierPath();arrow.lineWidth=72;arrow.lineCapStyle = .round;arrow.lineJoinStyle = .round

@@ -32,6 +32,7 @@ mobile/**/dist/
 mobile/android/.gradle/
 mobile/android/local.properties
 mobile/android/app/libs/*.aar
+mobile/android/app/libs/*-sources.jar
 mobile/ios/Frameworks/
 mobile/.cache/
 *.keystore

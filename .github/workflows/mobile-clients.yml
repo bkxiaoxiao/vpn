@@ -1,0 +1,33 @@
+name: Mobile enterprise clients
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['mobile/**', '.github/workflows/mobile-clients.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25.14'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.0.13004108'
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.11.1'}
+      - run: bash mobile/scripts/build-core.sh android && bash mobile/scripts/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: Relay-Android-test, path: mobile/android/dist/*.apk}
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25.14'}
+      - run: bash mobile/scripts/build-core.sh ios && bash mobile/scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: Relay-iOS-unsigned, path: mobile/ios/dist/*UNSIGNED.ipa}

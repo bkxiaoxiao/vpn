@@ -27,3 +27,15 @@ mac-client/dist/
 chrome-client/dist/
 browser-gateway/.env
 browser-gateway/certs/
+mobile/**/build/
+mobile/**/dist/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/libs/*.aar
+mobile/ios/Frameworks/
+mobile/.cache/
+*.keystore
+*.jks
+*.ipa
+*.apk
+*.xcarchive/

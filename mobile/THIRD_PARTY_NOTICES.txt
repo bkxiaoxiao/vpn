@@ -1,0 +1,10 @@
+Relay mobile clients include sing-box/libbox 1.13.21 under GNU GPL v3 or later.
+Official source: https://github.com/SagerNet/sing-box
+Pinned source revision: 628cb31ffa79cffffd34c2f9cde6cae044e4fc12
+Go mobile bridge: github.com/sagernet/gomobile v0.1.12 (BSD-style license).
+Core build tags, dependency versions/checksums, and source retrieval are recorded
+in scripts/build-core.sh and the official pinned go.mod/go.sum.
+Relay mobile source is provided under GNU GPL v3 or later; see LICENSE.
+The native adapters use the documented libbox platform interfaces. Official
+SagerNet Android and Apple clients were consulted for platform integration.
+No vendor subscription credentials or Feishu application secrets are embedded.

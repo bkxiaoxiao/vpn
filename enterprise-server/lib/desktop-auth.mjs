@@ -12,7 +12,7 @@ export class DesktopAuth {
       deviceName = text(body.deviceName, "设备名称", 100),
       browser = body.clientType === "chrome",
       platform = browser ? "Chrome" : body.platform ?? "macOS";
-    if (!browser && !["macOS", "Windows"].includes(platform)) fail("桌面设备平台无效");
+    if (!browser && !["macOS", "Windows", "Android", "iOS"].includes(platform)) fail("客户端设备平台无效");
     if (browser && !extensionIds(this.config).includes(body.extensionId)) fail("未获允许的浏览器扩展", 403);
     if (
       !/^[A-Za-z0-9_-]{43}$/.test(challenge) ||
@@ -52,7 +52,11 @@ export class DesktopAuth {
     return (
       (result.desktop.clientType === "chrome"
         ? "https://" + result.desktop.extensionId + ".chromiumapp.org/auth/callback?"
-        : "relay-enterprise://auth/callback?") +
+        : result.desktop.platform === "Android"
+          ? "relay-enterprise-android://auth/callback?"
+          : result.desktop.platform === "iOS"
+            ? "relay-enterprise-ios://auth/callback?"
+            : "relay-enterprise://auth/callback?") +
       new URLSearchParams({ ticket, transaction: result.transactionId })
     );
   }

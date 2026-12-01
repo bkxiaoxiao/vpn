@@ -114,7 +114,7 @@ async function begin(a, installationId = randomUUID(), platform) {
   );
   assert.equal(callback.status, 302);
   const url = new URL(callback.headers.get("location"));
-  assert.equal(url.protocol, "relay-enterprise:");
+  assert.equal(url.protocol, platform === "Android" ? "relay-enterprise-android:" : platform === "iOS" ? "relay-enterprise-ios:" : "relay-enterprise:");
   assert.ok(!url.search.includes("token="));
   return {
     ticket: url.searchParams.get("ticket"),
@@ -248,6 +248,19 @@ test("Windows desktop sessions preserve their platform without weakening Feishu 
     challenge: "a".repeat(43), installationId: randomUUID(), deviceName: "Test", platform: "admin",
   });
   assert.equal(invalid.status, 400);
+});
+for (const platform of ["Android", "iOS"]) test(`${platform} uses bound mobile callback and Feishu-only authorization`, async (t) => {
+  const a = await app(t);
+  const flow = await begin(a, randomUUID(), platform);
+  assert.equal((await a.request("/api/desktop/auth/exchange", { ...flow, verifier: "X".repeat(43) })).status, 403);
+  const response = await a.request("/api/desktop/auth/exchange", flow);
+  assert.equal(response.status, 200);
+  const session = await response.json();
+  assert.equal((await a.db.get("devices", session.deviceId)).platform, platform);
+  assert.equal(session.authentication, "feishu");
+  assert.equal((await a.request("/api/client/policy", undefined, session.token)).status, 200);
+  await a.service.employee({ ...a.employee, enabled: false }, a.employee.id, "test");
+  assert.ok([401, 403].includes((await a.request("/api/client/session/renew", {}, session.token)).status));
 });
 test("live desktop sessions renew beyond eight hours, retain Feishu proof, and expire without renewal", async (t) => {
   const a = await app(t);

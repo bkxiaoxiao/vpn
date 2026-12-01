@@ -158,7 +158,7 @@ test("ordered subscription groups and selected node IDs reach the published clie
   const device=await s.createDevice(a.id,{name:"Mac",platform:"macOS"},"test");
   const session={deviceId:device.deviceId,authMethod:"feishu",feishuAt:Date.now()};
   const policy=await s.clientPolicy(session), names=policy.resourcePools[0].routes.map(tag=>tag.split(" · ")[0]);
-  assert.deepEqual(names,["Berlin","Paris","London","Tokyo"]);
+  assert.deepEqual(names,["🔴 Berlin","🔴 Paris","🔴 London","🔴 Tokyo"]);
   const outbounds=policy.config.outbounds;
   assert.deepEqual(outbounds.filter(o=>o.type!=="selector").map(o=>o.tag),policy.resourcePools[0].routes);
   assert.equal(outbounds[0].default,policy.resourcePools[0].routes[0]);
@@ -171,7 +171,7 @@ test("ordered subscription groups and selected node IDs reach the published clie
   s.fetcher=async()=>content(["NewYork","Tokyo","London"]);
   await s.refreshResource(r.id,"test");
   await s.publish({note:"new order"},"test");
-  assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes.map(tag=>tag.split(" · ")[0]),["London","Tokyo","Berlin","Paris"]);
+  assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes.map(tag=>tag.split(" · ")[0]),["🔴 London","🔴 Tokyo","🔴 Berlin","🔴 Paris"]);
   await s.publish({note:"rollback order",rollbackId:original[0].id},"test");
   assert.deepEqual((await s.clientPolicy(session)).resourcePools[0].routes,policy.resourcePools[0].routes);
 });

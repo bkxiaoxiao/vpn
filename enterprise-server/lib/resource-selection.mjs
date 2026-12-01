@@ -1,5 +1,6 @@
 import { fail } from "./security.mjs";
 import { effectiveNodes } from "./resource-management.mjs";
+import { jmsNodeService } from "./jms-usage.mjs";
 
 export function poolAllowsClient(pool, clientType) {
   const scope = pool.clientScope === undefined ? "all" : pool.clientScope;
@@ -17,12 +18,12 @@ export function poolNodes(pool, resources, vault) {
   return ordered.flatMap((selection) => {
     const resource = resources.find((r) => r.id === selection.resourceId && !r.deletedAt);
     if (!resource) return [];
-    const nodes = effectiveNodes(vault.open(resource.encrypted));
+    const data = vault.open(resource.encrypted), nodes = effectiveNodes(data);
     const byId = new Map(nodes.map(node => [node.id, node]));
     // The saved node ID sequence is authoritative; a refresh's source order
     // must not undo the administrator's published ordering.
     return (selection.all ? nodes : selection.nodeIds.map(id => byId.get(id)).filter(Boolean))
-      .map((node) => ({ ...node, resourceId: resource.id }));
+      .map((node) => ({ ...node, resourceId: resource.id, jmsServiceId: jmsNodeService(node, data) }));
   });
 }
 

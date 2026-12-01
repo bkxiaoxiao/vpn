@@ -4,6 +4,7 @@ import { poolNodes, poolAllowsClient, validateSelections, validateResourceOrder 
 import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs";
 import { ResourceManager, resourceView } from "./resource-management.mjs";
 import { JmsUsage, fetchJmsCounter } from "./jms-usage.mjs";
+import { clientRouteNames } from "./client-route-names.mjs";
 
 export class ControlService {
   constructor(db, vault, config, fetcher = fetchSubscription, jmsFetcher = fetchJmsCounter) {
@@ -463,6 +464,7 @@ export class ControlService {
         expiresAt: new Date(current.expires).toISOString(), deviceId: device.id };
     });
   }
+  async clientRouteNames(t, nodes) { return clientRouteNames(t, this.vault, nodes); }
   async clientPolicy(session) {
     this.requireFeishu(session);
     return this.db.tx(async (t) => {
@@ -470,6 +472,8 @@ export class ControlService {
       if (!d || d.revokedAt) fail("设备已停用", 403);
       const settings = await t.get("settings", "main");
       const { nodes, revision, pools } = await this.assignedNodes(t, d.employeeId);
+      const names = settings.deliveryMode === "gateway" ? new Map() : await this.clientRouteNames(t, nodes);
+      const tagsById = new Map([...names].map(([id, name]) => [id, `${name} · ${id}`]));
       let outbounds;
       if (settings.deliveryMode === "gateway") {
         const g = d.gatewayId && (await t.get("gateways", d.gatewayId));
@@ -495,7 +499,7 @@ export class ControlService {
       } else
         outbounds = nodes.filter((n) => !clientCompatibility(n.outbound)).map((n) => ({
           ...clientOutbound(n.outbound),
-          tag: `${n.name} · ${n.id}`,
+          tag: tagsById.get(n.id),
         }));
       if (!outbounds.length) fail("已分配线路均与客户端核心不兼容，请管理员更换协议后发布", 409);
       await t.put("devices", d.id, { ...d, lastSeen: now() });
@@ -511,7 +515,7 @@ export class ControlService {
         resourcePools: settings.deliveryMode === "gateway"
           ? [{ id: "gateway", name: "企业计量网关（上游由网关管理）", routes: tags }]
           : pools.map((p) => ({ id: p.id, name: p.name,
-              routes: [...new Set(p.nodes.filter((n) => !clientCompatibility(n.outbound)).map((n) => `${n.name} · ${n.id}`))] })).filter((p) => p.routes.length),
+              routes: [...new Set(p.nodes.filter((n) => !clientCompatibility(n.outbound)).map((n) => tagsById.get(n.id)))] })).filter((p) => p.routes.length),
         expiresAt: new Date(
           Date.now() + settings.grace * 3600_000,
         ).toISOString(),

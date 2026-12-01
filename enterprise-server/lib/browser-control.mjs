@@ -63,13 +63,14 @@ export class BrowserControl {
   async directPolicy(session) {
     return this.db.tx(async t => {
       const state = await this.state(t, session, true);
+      const names = await this.service.clientRouteNames(t, state.nodes);
       let binding = await t.get("browserDirectConnections", session.id);
       const selected = binding && state.nodes.find(node => node.id === binding.routeId);
       if (binding && (!selected || binding.expires <= Date.now())) { await t.del("browserDirectConnections",session.id); binding = null; }
       const fingerprint = selected && binding ? this.directFingerprint(selected) : "";
       return { mode:"direct", authentication:"feishu", deviceId:session.deviceId, revision:state.revision,
         expiresAt:new Date(Math.min(session.expires,Date.now()+120_000)).toISOString(), resourcePools:state.pools,
-        routes:state.nodes.map(node => ({id:node.id,name:node.name,protocol:chromeProxy(node.outbound).scheme})), excludedRoutes:state.excluded,
+        routes:state.nodes.map(node => ({id:node.id,name:names.get(node.id),protocol:chromeProxy(node.outbound).scheme})), excludedRoutes:state.excluded,
         connection:{enabled:!!binding,ready:!!binding,routeId:binding?.routeId || "",fingerprint} };
     });
   }
@@ -116,6 +117,7 @@ export class BrowserControl {
   async policy(session) {
     return this.db.tx(async t => {
       const state = await this.state(t, session), gateway = await t.get("settings", gatewayKey);
+      const names = await this.service.clientRouteNames(t, state.nodes);
       const leases = await t.list("browserLeases");
       let lease = leases.find(l => l.sessionId === session.id && l.expires > Date.now());
       if (lease && !state.nodes.some(n => n.id === lease.routeId)) { await t.del("browserLeases", lease.id); lease = null; }
@@ -123,7 +125,7 @@ export class BrowserControl {
       const acknowledged = !!lease && gateway?.appliedLeases?.some(l => l.id === lease.id && l.version === lease.version);
       return { authentication: "feishu", deviceId: session.deviceId, revision: state.revision,
         expiresAt: new Date(Date.now() + 120_000).toISOString(), resourcePools: state.pools,
-        routes: state.nodes.map(n => ({ id: n.id, name: n.name, protocol: n.protocol })), excludedRoutes: state.excluded,
+        routes: state.nodes.map(n => ({ id: n.id, name: names.get(n.id), protocol: n.protocol })), excludedRoutes: state.excluded,
         gateway: status, connection: { enabled: !!lease && status.enabled, ready: !!lease && status.ready && acknowledged,
           routeId: lease?.routeId || "", leaseId: lease?.id || "" } };
     });

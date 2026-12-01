@@ -128,15 +128,29 @@ test("direct Chrome policy lists only compatible granted routes and returns cred
   const p=await(await a.request("/api/browser/direct/policy",undefined,login.token,{origin})).json();
   assert.equal(p.mode,"direct");assert.equal(p.routes.length,4);assert.equal(p.excludedRoutes.length,3);assert.equal(p.connection.enabled,false);
   assert.ok(!JSON.stringify(p).includes("upstream-private")&&!JSON.stringify(p).includes('"password"'));
-  const selected=p.routes.find(n=>n.name==="A");
+  const selected=p.routes.find(n=>n.name==="🔴 A");
   const response=await a.request("/api/browser/direct/connect",{routeId:selected.id},login.token,{origin});assert.equal(response.status,200);
   const c=await response.json();assert.equal(c.proxy.scheme,"http");assert.equal(c.proxy.password,"upstream-private");assert.equal(c.connection.ready,true);assert.equal(c.proxy.fingerprint,c.connection.fingerprint);
   assert.equal((await a.db.list("browserLeases")).length,0);
   assert.equal((await a.request("/api/browser/direct/select",{routeId:"not-granted"},login.token)).status,409);
-  const socks=p.routes.find(n=>n.name==="anonymous");const switched=await(await a.request("/api/browser/direct/select",{routeId:socks.id},login.token)).json();
+  const socks=p.routes.find(n=>n.name==="🔴 anonymous");const switched=await(await a.request("/api/browser/direct/select",{routeId:socks.id},login.token)).json();
   assert.equal(switched.proxy.scheme,"socks5");assert.equal(switched.proxy.username,undefined);assert.equal(switched.proxy.password,undefined);
   assert.equal((await a.request("/api/browser/direct/disconnect",{},login.token)).status,200);
   assert.equal((await(await a.request("/api/browser/direct/policy",undefined,login.token)).json()).connection.enabled,false);
+});
+test("quota labels update without changing Chrome route IDs, credentials or the active connection",async t=>{
+  const a=await fixture(t),login=await a.login();
+  const initial=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  const connected=await(await a.request("/api/browser/direct/connect",{routeId:initial.routes[0].id},login.token)).json();
+  const binding=await a.db.list("browserDirectConnections"),resource=await a.db.get("resources",a.resource.id);
+  await a.db.tx(tx=>tx.put("resources",resource.id,{...resource,subscriptionInfo:{available:true,remainingBytes:100,expiresAt:null,unlimited:false}}));
+  const next=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
+  assert.ok(initial.routes.every(n=>n.name.startsWith("🔴 ")));
+  assert.ok(next.routes.every(n=>n.name.startsWith("🟢 ")));
+  assert.deepEqual(next.routes.map(n=>n.id),initial.routes.map(n=>n.id));
+  assert.equal(next.connection.fingerprint,connected.connection.fingerprint);assert.equal(next.connection.ready,true);
+  assert.deepEqual(await a.db.list("browserDirectConnections"),binding);
+  assert.ok(!JSON.stringify(next).includes("upstream-private"));
 });
 test("direct bindings renew, reflect changed credentials and disappear on route removal without changing desktop access",async t=>{
   const a=await fixture(t), login=await a.login(), native=await a.login("B",randomUUID(),true);
@@ -171,7 +185,7 @@ test("Chrome-only pool never reaches native policy and desktop-only pool cannot 
   await a.service.publish({note:"Client scopes"},"test");
   const cp=await(await a.request("/api/browser/direct/policy",undefined,browser.token)).json();
   assert.deepEqual(cp.resourcePools.map(p=>p.id).sort(),[a.pool.id,chromePool.id].sort());
-  assert.deepEqual(cp.routes.map(n=>n.name).sort(),["A","B","BrowserOnly"]);
+  assert.deepEqual(cp.routes.map(n=>n.name).sort(),["🔴 A","🔴 B","🔴 BrowserOnly"]);
   assert.ok(!JSON.stringify(cp).includes("DesktopOnly"));
   const np=await(await a.request("/api/client/policy",undefined,native.token)).json();
   assert.deepEqual(np.resourcePools.map(p=>p.id).sort(),[a.pool.id,desktopPool.id].sort());
@@ -179,7 +193,7 @@ test("Chrome-only pool never reaches native policy and desktop-only pool cannot 
   assert.ok(!JSON.stringify(np).includes("browser-only.example.com"));
   const forbidden=(await a.service.bootstrap()).resources.find(r=>r.name==="DesktopOnly").nodeDetails[0].id;
   assert.equal((await a.request("/api/browser/direct/connect",{routeId:forbidden},browser.token)).status,409);
-  const allowed=cp.routes.find(r=>r.name==="BrowserOnly");
+  const allowed=cp.routes.find(r=>r.name==="🔴 BrowserOnly");
   assert.equal((await a.request("/api/browser/direct/connect",{routeId:allowed.id},browser.token)).status,200);
 });
 
@@ -193,7 +207,7 @@ test("direct pool probes return compatible published proxy configs without chang
   await a.service.pool({...a.pool,sourceIds:[a.resource.id,mixed.id]},a.pool.id,"test");
   await a.service.publish({note:"probe pool"},"test");
   const policy=await(await a.request("/api/browser/direct/policy",undefined,login.token)).json();
-  const connected=await(await a.request("/api/browser/direct/connect",{routeId:policy.routes.find(n=>n.name==="A").id},login.token)).json();
+  const connected=await(await a.request("/api/browser/direct/connect",{routeId:policy.routes.find(n=>n.name==="🔴 A").id},login.token)).json();
   const kinds=["browserDirectConnections","browserLeases","employees","pools","releases","devices","sessions"];
   const before=await Promise.all(kinds.map(kind=>a.db.list(kind)));
   const started=Date.now(), response=await a.request("/api/browser/direct/probes",{poolId:a.pool.id},login.token,{origin});

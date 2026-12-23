@@ -29,8 +29,9 @@ export class NodeCountries {
     const hosts=[...new Set(nodes.map(n=>serverHost(n.server||n.outbound?.server)).filter(h=>h&&!isIP(h)))];
     if(!hosts.length)return {checked:0,updated:0};
     const cache=new Map((await this.db.list("nodeCountries")).map(r=>[r.host,r]));
-    const due=hosts.filter(h=>force||!cache.has(h)||cache.get(h).lookupVersion!==2||Date.parse(cache.get(h).expiresAt)<=Date.now());let index=0,updated=0;
-    await Promise.all(Array.from({length:Math.min(8,due.length)},async()=>{
+    const due=hosts.filter(h=>force||!cache.has(h)||cache.get(h).lookupVersion!==2||Date.parse(cache.get(h).expiresAt)<=Date.now());let index=0;
+    const records=[],owned=[];
+    try {await Promise.all(Array.from({length:Math.min(8,due.length)},async()=>{
       while(index<due.length){const host=due[index++];if(this.pending.has(host)){await this.pending.get(host);continue;}
         const work=(async()=>{let addresses=[],source="system";
         try {if(isIP(host))addresses=[{address:host}];else {let timer;try{addresses=await Promise.race([this.resolve(host,{all:true,verbatim:true}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("DNS_TIMEOUT")),2000);})]);}finally{clearTimeout(timer);}}}catch{}
@@ -40,10 +41,15 @@ export class NodeCountries {
         const ipCountries=ips.map(ip=>({ip,countryCode:this.locate(ip)}));
         const selected=ipCountries.find(row=>row.countryCode),code=selected?.countryCode||null;
         const record={id:hash(host),host,countryCode:code,countryIp:selected?.ip||null,ipCountries,ips,source,lookupVersion:2,checkedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+(code?3600:300)*1000).toISOString()};
-        await this.db.tx(t=>t.put("nodeCountries",record.id,record));updated++;
-        })();this.pending.set(host,work);try{await work;}finally{this.pending.delete(host);}
+        return record;
+        })();this.pending.set(host,work);owned.push(host);records.push(await work);
       }
-    }));return {checked:due.length,updated};
+    }));
+      // One bulk write avoids dozens of cross-region transactions holding up
+      // unrelated authorization/admin reads during a cold cache refresh.
+      if(records.length)await this.db.tx(t=>t.putMany("nodeCountries",records));
+      return {checked:due.length,updated:records.length};
+    } finally {for(const host of owned)this.pending.delete(host);}
   }
   async countries(t,nodes) {
     const cache=new Map((await t.list("nodeCountries")).map(r=>[r.host,r]));

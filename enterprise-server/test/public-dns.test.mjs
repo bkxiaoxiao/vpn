@@ -36,3 +36,9 @@ test("admin bootstrap populates domain countries without changing resources, gra
  await s.addResource({name:"Test",vendor:"Test",content:JSON.stringify({outbounds:[{type:"trojan",tag:"Test",server:"edge.example.com",server_port:443,password:"synthetic"}]})},"test");
  const before=await db.list("resources");const b=await s.bootstrap();assert.equal(b.resources[0].nodeDetails[0].countryCode,"US");assert.deepEqual(await db.list("resources"),before);assert.deepEqual(await db.list("releases"),[]);assert.deepEqual(await db.list("employees"),[]);
 });
+test("warming a large country cache uses one transaction instead of blocking the database queue per host",async t=>{
+ const db=await openStore({file:":memory:"});t.after(()=>db.close());let transactions=0;const original=db.tx.bind(db);db.tx=fn=>{transactions++;return original(fn);};
+ const geo=new NodeCountries(db,{resolve:async()=>[{address:"8.8.8.8"}]});
+ await geo.refresh(Array.from({length:40},(_,i)=>({id:String(i),server:`edge${i}.example.com`})));
+ assert.equal(transactions,1);assert.equal((await db.list("nodeCountries")).length,40);
+});

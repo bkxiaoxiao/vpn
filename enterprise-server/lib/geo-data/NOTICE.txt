@@ -1,4 +1,5 @@
 Country geolocation data: DB-IP Lite, CC BY 4.0.
+License: https://creativecommons.org/licenses/by/4.0/
 Attribution: https://db-ip.com/
 Distributed by https://github.com/sapics/ip-location-db
 Upstream: https://github.com/sapics/ip-location-db/releases/download/latest/dbip-country.mmdb

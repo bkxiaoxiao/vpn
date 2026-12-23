@@ -17,6 +17,7 @@ public sealed record AuthResult(string Token, string DeviceId, string Name, stri
 public sealed record SessionStatus(string Authentication, string Name, string ExpiresAt, string DeviceId);
 
 public sealed record ResourcePool(string Id, string Name, IReadOnlyList<string> Routes);
+public sealed record RoutePresentation(string Name,string? CountryCode,bool QuotaAvailable);
 public sealed class Policy
 {
     public int Revision { get; }
@@ -26,6 +27,7 @@ public sealed class Policy
     public string Metering { get; }
     public IReadOnlyList<ResourcePool> Pools { get; }
     public string CompatibilityWarning { get; }
+    public IReadOnlyDictionary<string,RoutePresentation> Presentation { get; }
     public Policy(JsonObject data)
     {
         if (data["authentication"]?.GetValue<string>() != "feishu" || data["revision"] is not JsonValue revision ||
@@ -39,6 +41,13 @@ public sealed class Policy
         if (routes.Length == 0 || routes.Distinct(StringComparer.Ordinal).Count() != routes.Length)
             throw new ClientFailure("管理员尚未分配可用线路", 409);
         Revision = number; Expires = expires; Outbounds = (JsonArray)outbounds.DeepClone(); Routes = routes;
+        var presentation=new Dictionary<string,RoutePresentation>(StringComparer.Ordinal);
+        if(data["routeMetadata"] is JsonArray metadata)foreach(var item in metadata.OfType<JsonObject>()) {
+            var tag=item["tag"]?.GetValue<string>() ?? "";var name=item["name"]?.GetValue<string>() ?? "";var country=item["countryCode"]?.GetValue<string>();
+            if(!routes.Contains(tag)||name.Length==0||presentation.ContainsKey(tag)||country is not null&&(country.Length!=2||country.Any(c=>c<'A'||c>'Z')))throw new ClientFailure("线路图标信息无效");
+            presentation[tag]=new(name,country,item["quotaAvailable"]?.GetValue<bool>() ?? false);
+        }
+        Presentation=presentation;
         Metering = data["metering"]?.GetValue<string>() ?? "unmetered";
         var excludedCount = (data["excludedRoutes"] as JsonArray)?.Count ?? 0;
         CompatibilityWarning = excludedCount == 0 ? "" : $"{excludedCount} 条 SOCKS+TLS 线路与当前核心不兼容，已排除；请管理员更换协议。";
@@ -106,7 +115,11 @@ public sealed class RouteView(string tag) : INotifyPropertyChanged
 {
     public string Tag { get; } = tag;
     string latency = "未检测";
-    public string Label => $"{Tag.Split(" · ")[0]} · {latency}";
+    static readonly HashSet<string> Known = new("AC AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET EU FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU IC ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XA XC XK XO YE YT ZA ZM ZW ZZ".Split(' '));
+    string? displayName; string country="zz"; bool quotaAvailable;
+    public string Label => $"{displayName ?? Tag.Split(" · ")[0].Replace("🟢 ","").Replace("🔴 ","")} · {latency}";
+    public string FlagUri => $"pack://application:,,,/Assets/flags/{country}{(quotaAvailable ? "" : "-gray")}.png";
+    public void SetPresentation(RoutePresentation? p){displayName=p?.Name;country=p?.CountryCode is string code && Known.Contains(code) ? code.ToLowerInvariant() : "zz";quotaAvailable=p?.QuotaAvailable ?? false;PropertyChanged?.Invoke(this,new(nameof(Label)));PropertyChanged?.Invoke(this,new(nameof(FlagUri)));}
     public void SetLatency(int? milliseconds, bool pending = false)
     {
         latency = pending ? "检测中…" : milliseconds is int ms ? $"{ms} ms" : "超时/不可达";

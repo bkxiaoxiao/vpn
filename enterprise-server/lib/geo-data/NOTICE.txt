@@ -1,0 +1,6 @@
+Country geolocation data: DB-IP Lite, CC BY 4.0.
+Attribution: https://db-ip.com/
+Distributed by https://github.com/sapics/ip-location-db
+Upstream: https://github.com/sapics/ip-location-db/releases/download/latest/dbip-country.mmdb
+SHA256: 90870db29d500078c1ae3691160f538bbeab329208c97dc9c0de8d43550ef01d
+This is IP geolocation and may differ from the proxy exit location.

@@ -7,7 +7,7 @@ import Darwin
     private var monitor:DispatchSourceProcess?
     private let coreURL:URL?
     private let watcherURL:URL?
-    private struct Runtime { let id:UUID; let controller:CoreController; let routes:[String]; let revision:Int; let expires:Date }
+    private struct Runtime { let id:UUID; let controller:CoreController; let routes:[String]; let revision:Int; let expires:Date; let config:Data }
     private var runtime:Runtime?
     var runId:UUID? {runtime?.id}
     var onExit:(()->Void)?
@@ -22,10 +22,10 @@ import Darwin
         let ok=withUnsafeMutablePointer(to:&addr){$0.withMemoryRebound(to:sockaddr.self,capacity:1){getsockname(fd,$0,&len)}}
         guard ok==0 else {throw RelayFailure("无法读取代理端口")};return Int(UInt16(bigEndian:addr.sin_port))
     }
-    func start(policy:Policy,route:String,appRouting:AppRoutingSettings = AppRoutingSettings()) async throws {
+    func start(policy:Policy,route:String,appRouting:AppRoutingSettings = AppRoutingSettings(),reusePort:Int?=nil) async throws {
         stop()
         guard policy.expires>Date(),policy.routes.contains(route),let core=coreURL,let watcher=watcherURL else {throw RelayFailure("授权配置或代理核心不可用")}
-        port=try freePort()
+        port=try reusePort ?? freePort()
         var controlPort=try freePort();while controlPort==port {controlPort=try freePort()}
         let selector="relay-active-"+UUID().uuidString
         let controller=CoreController(port:controlPort,secret:UUID().uuidString+UUID().uuidString,selector:selector)
@@ -39,7 +39,7 @@ import Darwin
         let check=Process();check.executableURL=core;check.arguments=["check","-c",file.path];check.standardOutput=FileHandle.nullDevice;check.standardError=FileHandle.nullDevice
         try check.run();check.waitUntilExit();guard check.terminationStatus==0 else {try? FileManager.default.removeItem(at:file);throw RelayFailure("线路配置未通过核心校验，请联系管理员")}
         let p=Process();p.executableURL=URL(fileURLWithPath:"/bin/sh");p.arguments=[watcher.path,core.path,file.path,String(getpid())];p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
-        let run=Runtime(id:UUID(),controller:controller,routes:policy.routes,revision:policy.revision,expires:policy.expires)
+        let run=Runtime(id:UUID(),controller:controller,routes:policy.routes,revision:policy.revision,expires:policy.expires,config:policy.configSignature)
         p.terminationHandler={ [weak self] _ in Task { @MainActor in guard self?.runtime?.id==run.id else{return};self?.onExit?() } };try p.run();process=p;runtime=run
         try await Task.sleep(nanoseconds:700_000_000)
         guard runtime?.id==run.id else{throw CancellationError()}
@@ -63,8 +63,8 @@ import Darwin
         return await run.controller.latency(route,target:target)
     }
     func renewAuthorization(_ policy:Policy) throws {
-        guard let run=runtime,running,run.revision==policy.revision,run.routes==policy.routes,policy.expires>Date() else{throw RelayFailure("运行配置已变更，请重新连接")}
-        runtime=Runtime(id:run.id,controller:run.controller,routes:run.routes,revision:run.revision,expires:policy.expires)
+        guard let run=runtime,running,policy.revision>=run.revision,run.config==policy.configSignature,run.routes==policy.routes,policy.expires>Date() else{throw RelayFailure("运行配置已变更，请重新连接")}
+        runtime=Runtime(id:run.id,controller:run.controller,routes:run.routes,revision:policy.revision,expires:policy.expires,config:run.config)
     }
-    func stop(){runtime=nil;let p=process;process=nil;p?.terminationHandler=nil;if p?.isRunning==true {p?.terminate()};try? FileManager.default.removeItem(at:directory.appendingPathComponent("core-run.json"));port=0}
+    func stop(){runtime=nil;let p=process;process=nil;p?.terminationHandler=nil;if p?.isRunning==true {p?.terminate();p?.waitUntilExit()};try? FileManager.default.removeItem(at:directory.appendingPathComponent("core-run.json"));port=0}
 }

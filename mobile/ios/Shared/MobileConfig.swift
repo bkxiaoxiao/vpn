@@ -13,6 +13,7 @@ struct TunnelSnapshot: Codable {
     let revision: Int
     let pools: [PoolSummary]
     let delays: [String: String]
+    let routeMetadata: [RoutePresentation]?
 }
 enum MobileConfig {
     static let server = "https://vpn-243359801139.asia-east1.run.app"

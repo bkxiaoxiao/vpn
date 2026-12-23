@@ -118,7 +118,7 @@ function removedNodeRows(r) {
 }
 function resourceDetails(r) {
   modal('资源与节点明细', esc(r.name), `<div class="resource-info-card subscription-summary">${subscriptionSummary(r)}<small>供应商返回的账户总量，以供应商账单为准。</small></div>
-    <p class="guide-text">上游地址和节点密钥不回显。编辑后需发布新版本；删除会在后续配置下发时排除节点。节点删除与本地修改会在订阅刷新后保留。</p>
+    <p class="guide-text">上游地址和节点密钥不回显。编辑后按当前同步模式生效；删除会在后续配置下发时排除节点。节点删除与本地修改会在订阅刷新后保留。</p>
     ${r.sourceType === 'subscription' || r.jmsServices?.some(s=>s.account) ? `<button type="button" class="btn" data-inspect-resource="${r.id}">检测流量 / 到期信息</button><p class="form-hint">只更新供应商信息，不修改节点和配置发布。</p>` : ''}
     ${(r.jmsServices || []).map(s=>`<div class="jms-account-row"><span>JMS-${esc(s.serviceId)}</span><button type="button" class="text-link" data-configure-jms="${s.serviceId}" data-source="${r.id}">${s.account ? '更新查询链接 / 检测' : '关联流量查询链接'}</button></div>`).join('')}
     ${nodeTable(r.nodeDetails || [], r.id)}${removedNodeRows(r)}`, null);
@@ -154,7 +154,7 @@ function editResource(r) {
       const mode = d.get('sourceAction');
       if (mode !== 'keep') { const key = mode === 'url' ? 'url' : 'content'; body[key] = d.get(key).trim(); if (!body[key]) throw Error('请填写新的订阅链接或配置'); }
       const result = await api('/resources/'+r.id,'PUT',body); close(); await reload();
-      notify('资源已保存；节点变更需发布新版本'+(result.warnings.length ? '；'+result.warnings.join('；') : ''));
+      notify("资源已保存；"+deliveryHint()+(result.warnings.length ? '；'+result.warnings.join('；') : ''));
     });
 }
 function editNode(r, n) {
@@ -166,7 +166,7 @@ function editNode(r, n) {
       if (d.get('server') !== n.server) body.server = d.get('server');
       if (Number(d.get('port')) !== n.port) body.port = Number(d.get('port'));
       if (d.get('content').trim()) body.content = d.get('content').trim();
-      return done(`/resources/${r.id}/nodes/${n.id}`,'PUT',body,'节点已保存；请发布新版本');
+      return done(`/resources/${r.id}/nodes/${n.id}`,'PUT',body,deliveryHint());
     });
 }
 function confirmResourceAction(r, action, n) {
@@ -195,7 +195,7 @@ document.addEventListener('click', async e => {
   try {
     if (action === 'editResource') editResource(r);
     else if (action === 'editNode') editNode(r,n);
-    else if (action === 'refreshResource') { el.disabled=true; await api('/resources/'+r.id+'/refresh','POST',{}); await reload(); notify('订阅与流量信息已刷新；节点变更需发布'); }
+    else if (action === 'refreshResource') { el.disabled=true; await api('/resources/'+r.id+'/refresh','POST',{}); await reload(); notify("订阅与流量信息已刷新；"+deliveryHint()); }
     else if (action === 'inspectResource') { el.disabled=true; const result=await api('/resources/'+r.id+'/info/refresh','POST',{}); await reload(); resourceDetails(state.resources.find(x=>x.id===r.id)); notify(result.updatedJms?.length ? `已更新 JMS 服务 ${result.updatedJms.join('、')}${result.failedJms?.length ? '；部分服务失败，保留上次数据' : ''}${result.headerError ? '；订阅头检测失败' : ''}；节点未修改` : result.subscriptionInfo?.available ? '已更新供应商流量与到期信息；节点未修改' : result.failedJms?.length ? 'JMS 查询失败，保留上次数据；订阅未提供流量信息' : '供应商本次未提供流量或到期信息；节点未修改'); }
     else confirmResourceAction(r,action.startsWith('delete') ? 'delete' : action.startsWith('restore') ? 'restore' : 'reset',n);
   } catch (error) { notify(error.message); } finally { el.disabled=false; }
@@ -217,7 +217,7 @@ editPool = function (p) {
   modal(p ? "管理资源池" : "创建资源池", "勾选要分配的节点，可跨订阅组合；未勾选的节点不会加入。",
     `${field("资源池名称", "name", p?.name)}${field("用途说明", "desc", p?.desc, "text", false)}
     ${select("适用客户端", "clientScope", [["all", "全部客户端"], ["desktop", "仅 macOS / Windows 客户端"], ["chrome", "仅 Chrome 扩展"]], p?.clientScope || "all")}
-    <p class="form-hint">客户端范围与员工授权同时生效。缩小范围会停止向对应客户端下发；扩大范围和节点修改需发布新版本。保存为明确的节点清单，订阅新增节点需要另行勾选。</p>
+    <p class="form-hint">客户端范围与员工授权同时生效。自动同步启用后，资源池变更保存即生效。已选线路自动跟踪供应商地址和密钥轮换，订阅新增线路仍需另行勾选。</p>
     ${stale ? `<p class="form-hint">有 ${stale} 个已选节点被上游移除或更换；本次保存将移除失效选择。</p>` : ""}
     <label class="field"><span>搜索节点、服务器或订阅</span><input id="pool-node-search" type="search" placeholder="输入关键词筛选"></label>
     <div class="pool-order-toolbar"><span>拖动分组标题调整线路顺序，也可用 ↑ ↓ 按钮。</span><span><button type="button" class="text-link" data-pool-fold="collapse">全部折叠</button><button type="button" class="text-link" data-pool-fold="expand">全部展开</button></span></div>
@@ -229,11 +229,11 @@ editPool = function (p) {
       <button type="button" class="pool-drag-handle" data-pool-handle="${r.id}" aria-label="拖动 ${esc(r.name)} 订阅分组" title="拖动排序">⠿</button><span class="pool-group-name"><b><span data-pool-position>${i+1}</span>. ${esc(r.name)} · ${esc(r.vendor)}</b><small data-pool-count></small></span>
       <span class="pool-group-actions"><button type="button" class="text-link" data-pool-move="up" data-pool-id="${r.id}" aria-label="上移 ${esc(r.name)} 分组">↑</button><button type="button" class="text-link" data-pool-move="down" data-pool-id="${r.id}" aria-label="下移 ${esc(r.name)} 分组">↓</button><button type="button" class="text-link" data-source-select="${r.id}">全选可见</button><button type="button" class="text-link" data-source-clear="${r.id}">清空可见</button></span></summary>
       ${nodes.map((n) => `<label class="node-choice" data-node-search="${esc([r.name, r.vendor, n.name, n.protocol, n.server, n.port].join(" ").toLowerCase())}"><input type="checkbox" name="nodeKeys" value="${r.id}:${n.id}" data-node-source="${r.id}" ${selected.has(r.id + ":" + n.id) ? "checked" : ""}><span><strong>${esc(n.name)}</strong><small>${esc(n.protocol)} · ${esc(n.server)}:${n.port}${n.compatibilityIssue ? ' · ' + esc(n.compatibilityIssue) : ''}</small></span></label>`).join("")}</details>`;
-    }).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p><p class="form-hint" id="pool-order-status" role="status" aria-live="polite">当前顺序将在保存并发布后同步到客户端。</p>`,
+    }).join("") || '<p class="muted">请先导入订阅或节点。</p>'}</div><p class="form-hint" id="node-selection-count"></p><p class="form-hint" id="pool-order-status" role="status" aria-live="polite">当前顺序将在保存后按当前同步模式生效。</p>`,
     "保存资源池", (d) => {
       const resourceOrder = poolGroups().map(group => group.dataset.poolSource);
       const nodeSelections = resourceOrder.map(id => ({ resourceId:id, nodeIds:d.getAll("nodeKeys").filter(key => key.startsWith(id+":")).map(key => key.slice(id.length+1)) })).filter(s => s.nodeIds.length);
-      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), clientScope: d.get("clientScope"), nodeSelections, resourceOrder }, "资源池已保存；请发布新版本同步到客户端");
+      return done("/pools" + (p ? "/" + p.id : ""), p ? "PUT" : "POST", { name: d.get("name"), desc: d.get("desc"), clientScope: d.get("clientScope"), nodeSelections, resourceOrder }, deliveryHint());
     });
   $("#overlay .modal").classList.add("wide-modal"); updateNodeCount();
 };
@@ -257,7 +257,7 @@ function clearPoolDrag() {
 function movePoolGroup(source,target,after) {
   if (!source || !target || source===target || source.parentElement!==target.parentElement) return;
   target.parentElement.insertBefore(source,after ? target.nextElementSibling : target); updateNodeCount();
-  const status=$('#pool-order-status'); if(status) status.textContent='分组顺序已调整；保存并发布后客户端按此顺序显示。';
+  const status=$('#pool-order-status'); if(status) status.textContent='分组顺序已调整；保存后客户端按此顺序显示。';
 }
 function poolDropTarget(x,y) { return document.elementFromPoint(x,y)?.closest('#modal-form [data-pool-source]'); }
 function poolAutoScroll(y) {

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import AppKit
 
 @main struct RelayEnterpriseApp:App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
@@ -60,7 +61,7 @@ struct MainView:View {
                         HStack {
                             Picker("选择线路",selection:Binding(get:{model.selectedRoute},set:{route in Task{await model.chooseRoute(route)}})) {
                                 Text("请选择线路…").tag("")
-                                ForEach(model.visibleRoutes,id:\.self) { route in Text(routeLabel(route)).tag(route) }
+                                ForEach(model.visibleRoutes,id:\.self) { route in Label { Text(routeLabel(route)) } icon: { Image(nsImage:flag(route)).resizable().frame(width:24,height:16) }.tag(route) }
                             }.disabled(model.busy).accessibilityIdentifier("route-picker")
                             Button(model.measuringLatency ? "测速中…" : "手动测速") { Task { await model.manualLatency() } }.disabled(!model.canMeasure).accessibilityIdentifier("manual-latency")
                         }
@@ -91,6 +92,11 @@ struct MainView:View {
         }.foregroundStyle(Color(red:0.11,green:0.19,blue:0.15)).sheet(isPresented:$showAppRouting) { AppRoutingView(model:model) }
     }
     private func routeLabel(_ route:String)->String { routeName(route) + " · " + model.latency.label(for:route,measuring:model.measuringLatency) }
-    private func routeName(_ route:String)->String {route.components(separatedBy:" · ").first ?? route}
+    private func routeName(_ route:String)->String {(model.routePresentation[route] ?? .fallback(route)).name}
+    private func flag(_ route:String)->NSImage {
+        let info=model.routePresentation[route] ?? .fallback(route)
+        let url=Bundle.main.url(forResource:info.asset,withExtension:"png",subdirectory:"flags") ?? Bundle.main.url(forResource:"zz-gray",withExtension:"png",subdirectory:"flags")
+        return url.flatMap{NSImage(contentsOf:$0)} ?? NSImage(systemSymbolName:"globe",accessibilityDescription:"国家未知")!
+    }
     private func step(_ number:String,_ title:String,done:Bool)->some View{HStack(spacing:7){Text(done ? "✓":number).font(.system(size:10,weight:.semibold)).frame(width:23,height:23).background(done ? forest.opacity(0.13):Color.gray.opacity(0.08),in:Circle()).foregroundStyle(done ? forest:.secondary);Text(title).font(.system(size:10)).foregroundStyle(done ? forest:.secondary)}.frame(maxWidth:.infinity)}
 }

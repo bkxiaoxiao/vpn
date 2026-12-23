@@ -1,0 +1,1 @@
+{"name":"relay-country-flags","private":true,"type":"module","scripts":{"generate":"node generate.mjs","test":"node verify.mjs"},"devDependencies":{"country-flag-icons":"1.6.20","sharp":"0.35.6"}}

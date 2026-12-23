@@ -7,6 +7,12 @@ struct ContentView: View {
     private func card<Content:View>(@ViewBuilder _ content:() -> Content) -> some View {
         VStack(alignment:.leading,spacing:16,content:content).frame(maxWidth:.infinity,alignment:.leading).padding(22).background(.white,in:RoundedRectangle(cornerRadius:22))
     }
+    private func routeLabel(_ route:String)->some View {
+        let info=model.routePresentation[route] ?? .fallback(route)
+        let path=Bundle.main.path(forResource:info.asset,ofType:"png",inDirectory:"flags") ?? Bundle.main.path(forResource:"zz-gray",ofType:"png",inDirectory:"flags")
+        let image=path.flatMap{UIImage(contentsOfFile:$0)} ?? UIImage(systemName:"globe")!
+        return Label {Text(info.name + " · " + (model.delays[route] ?? "未检测"))} icon:{Image(uiImage:image).renderingMode(.original).resizable().frame(width:24,height:16)}
+    }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
@@ -25,7 +31,7 @@ struct ContentView: View {
                     if model.pools.isEmpty { Label("登录后自动同步已授权资源",systemImage:"lock").foregroundStyle(.secondary) }
                     else {
                         Picker("资源池",selection:Binding(get:{model.pool},set:{model.selectPool($0)})) { ForEach(model.pools) { Text($0.name).tag($0.id) } }.disabled(model.busy)
-                        Picker("选择线路",selection:Binding(get:{model.route},set:{model.selectRoute($0)})) { ForEach(model.visibleRoutes,id:\.self){ Text($0 + " · " + (model.delays[$0] ?? "未检测")).tag($0) } }.disabled(model.busy)
+                        Picker("选择线路",selection:Binding(get:{model.route},set:{model.selectRoute($0)})) { ForEach(model.visibleRoutes,id:\.self){ routeLabel($0).tag($0) } }.disabled(model.busy)
                         Button { Task { await model.measure() } } label: { Label("手动测速当前资源池",systemImage:"speedometer") }.disabled(!model.connected || model.measuring)
                         Text("首次连接后检测延迟，每小时更新。连接期间可切换资源池和线路。").font(.caption).foregroundStyle(.secondary)
                     }

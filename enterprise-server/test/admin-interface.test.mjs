@@ -87,7 +87,7 @@ test("workspace save preserves existing desktop delivery mode without exposing t
   await a.evaluate('actions["save-settings"]()');
   const request = a.calls.find(c => c.path === "/api/settings");
   assert.equal(request.method, "PUT");
-  assert.deepEqual(JSON.parse(request.body), { workspace: "Example", interval: 30, limit: 3, grace: 4, deliveryMode: "gateway" });
+  assert.deepEqual(JSON.parse(request.body), { workspace: "Example", interval: 30, limit: 3, grace: 4, deliveryMode: "gateway", autoSync: false });
 });
 
 test("Chrome direct setup explains supported nodes and requires no remote gateway configuration", async () => {
@@ -130,5 +130,6 @@ test("resource pool client scope can be configured explicitly and appears on the
   assert.match(form,/name="clientScope"/);
   assert.match(form,/<option value="chrome" selected>仅 Chrome 扩展<\/option>/);
   assert.match(form,/仅 macOS \/ Windows 客户端/);
-  assert.match(form,/扩大范围和节点修改需发布新版本/);
+  assert.match(form,/自动同步启用后，资源池变更保存即生效/);
+  assert.match(form,/订阅新增线路仍需另行勾选/);
 });

@@ -19,6 +19,7 @@ public sealed class EnterpriseApi : IDisposable
     public async Task<JsonObject> Request(string path, string? token = null, object? body = null, CancellationToken cancellation = default)
     {
         using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path);
+        request.Headers.Add("X-Relay-Route-Presentation","flags-v1");
         if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null) request.Content = JsonContent.Create(body, options: Json);
         using var response = await client.SendAsync(request, cancellation);

@@ -9,6 +9,8 @@ final class Policy {
     record Pool(String id,String name,List<String> routes){ @Override public String toString(){return name;} }
     final int revision; final long expires; final JSONObject config; final List<String> routes; final List<Pool> pools;
     final String metering;
+    record Presentation(String name,String country,boolean available){}
+    final Map<String,Presentation> presentation;
     static long date(String s){return Instant.parse(s).toEpochMilli();}
     Policy(JSONObject j) throws Exception {
         if(!j.getString("authentication").equals("feishu"))throw new IOException("必须通过飞书登录");
@@ -22,6 +24,9 @@ final class Policy {
         for(int i=0;i<ps.length();i++){JSONObject x=ps.getJSONObject(i);var members=new ArrayList<String>();JSONArray m=x.getJSONArray("routes"); for(int k=0;k<m.length();k++)members.add(m.getString(k)); String id=x.getString("id"),name=x.getString("name");
             if(id.isBlank()||name.isBlank()||!ids.add(id)||members.isEmpty()||new HashSet<>(members).size()!=members.size()||!routes.containsAll(members))throw new IOException("资源池包含无效或未授权线路"); covered.addAll(members);p.add(new Pool(id,name,List.copyOf(members)));}
         if(!covered.equals(new HashSet<>(routes)))throw new IOException("资源池线路不完整"); pools=List.copyOf(p);
+        var display=new LinkedHashMap<String,Presentation>();JSONArray meta=j.optJSONArray("routeMetadata");
+        if(meta!=null)for(int i=0;i<meta.length();i++){var row=meta.getJSONObject(i);String tag=row.getString("tag"),country=row.optString("countryCode",null);if(!routes.contains(tag)||display.containsKey(tag)||country!=null&&!country.matches("[A-Z]{2}"))throw new IOException("线路图标信息无效");display.put(tag,new Presentation(row.getString("name"),country,row.getBoolean("quotaAvailable")));}
+        presentation=Map.copyOf(display);
     }
     String coreConfig(String selected,String selector,String secret,int port,String controlHost) throws Exception {
         if(!routes.contains(selected)||expires<=System.currentTimeMillis())throw new IOException("所选线路未授权或已过期");

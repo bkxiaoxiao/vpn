@@ -14,6 +14,7 @@ import Combine
     @Published var pools: [PoolSummary] = []
     @Published var delays: [String:String] = [:]
     @Published var revision = 0
+    @Published var routePresentation:[String:RoutePresentation]=[:]
     @Published var connected = false
     @Published var authenticated = false
     @Published var busy = false
@@ -54,9 +55,9 @@ import Combine
             apply(try await api.policy(token:r.token));message="配置已同步，可以连接。"
         } catch {fail(error)}
     }
-    private func apply(_ p:Policy) { policy=p;revision=p.revision;pools=p.pools.map{PoolSummary(id:$0.id,name:$0.name,routes:$0.routes)};if !pools.contains(where:{$0.id==pool}) {pool=pools.first?.id ?? ""};if !visibleRoutes.contains(route){route=visibleRoutes.first ?? ""} }
+    private func apply(_ p:Policy) { routePresentation=p.routePresentation;policy=p;revision=p.revision;pools=p.pools.map{PoolSummary(id:$0.id,name:$0.name,routes:$0.routes)};if !pools.contains(where:{$0.id==pool}) {pool=pools.first?.id ?? ""};if !visibleRoutes.contains(route){route=visibleRoutes.first ?? ""} }
     private func fail(_ error:Error) {message=error.localizedDescription;if let e=error as? RelayFailure,e.mustEndSession {manager?.connection.stopVPNTunnel();clear()} }
-    private func clear(){token=nil;policy=nil;authenticated=false;name="未登录";pools=[];route="";pool="";revision=0;delays=[:]}
+    private func clear(){routePresentation=[:];token=nil;policy=nil;authenticated=false;name="未登录";pools=[];route="";pool="";revision=0;delays=[:]}
     func toggleConnection() async {
         guard !connecting else{return}
         if connected {manager?.connection.stopVPNTunnel();message="正在断开连接…";return}
@@ -80,7 +81,7 @@ import Combine
             return
         }
         connectionRequested=false
-        do {let data=try await ipc(["action":"status"]);let s=try JSONDecoder().decode(TunnelSnapshot.self,from:data);authenticated=s.authenticated;name=s.name;message=s.message;pool=s.pool;route=s.route;revision=s.revision;pools=s.pools;delays=s.delays}
+        do {let data=try await ipc(["action":"status"]);let s=try JSONDecoder().decode(TunnelSnapshot.self,from:data);authenticated=s.authenticated;name=s.name;message=s.message;pool=s.pool;route=s.route;revision=s.revision;pools=s.pools;delays=s.delays;routePresentation=Dictionary(uniqueKeysWithValues:(s.routeMetadata ?? []).map{($0.tag,$0)})}
         catch {message="VPN 正在运行，等待状态同步。"}
     }
     func sync() async {busy=true;defer{busy=false};do{if connected{_ = try await ipc(["action":"sync"]);await refreshStatus()}else if let api,let token{apply(try await api.policy(token:token));message="配置已同步"}}catch{fail(error)}}

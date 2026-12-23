@@ -2,8 +2,8 @@ name: Mobile enterprise clients
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: ['mobile/**', '.github/workflows/mobile-clients.yml']
+    branches: [main, feature/country-flags-live-pools]
+    paths: ['client-assets/**', 'mobile/**', '.github/workflows/mobile-clients.yml']
 permissions:
   contents: read
 jobs:

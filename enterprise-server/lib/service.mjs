@@ -5,10 +5,13 @@ import { clientCompatibility, clientOutbound } from "./client-compatibility.mjs"
 import { ResourceManager, resourceView } from "./resource-management.mjs";
 import { JmsUsage, fetchJmsCounter } from "./jms-usage.mjs";
 import { clientRouteNames } from "./client-route-names.mjs";
+import { autoDeliver } from "./auto-delivery.mjs";
+import { NodeCountries } from "./node-countries.mjs";
 
 export class ControlService {
   constructor(db, vault, config, fetcher = fetchSubscription, jmsFetcher = fetchJmsCounter) {
     Object.assign(this, { db, vault, config, fetcher, jmsFetcher });
+    this.countries=new NodeCountries(db,config.local?{resolve:async()=>[]}:{});
   }
   async init() {
     await this.db.tx(async (t) => {
@@ -58,6 +61,7 @@ export class ControlService {
     const jmsAccounts = await this.jmsUsage.list();
     const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault, jmsAccounts));
     return {
+      refreshJob: await this.db.get("jobs","subscription-refresh"),
       resources: publicResources,
       jmsAccounts,
       deletedResources: resources.filter(r => r.deletedAt).map(r => ({ id:r.id, name:r.name, vendor:r.vendor, version:r.version || 0, deletedAt:r.deletedAt })),
@@ -87,7 +91,8 @@ export class ControlService {
       },
     };
   }
-  get resourceManager() { return new ResourceManager(this.db, this.vault, this.fetcher, this.audit.bind(this)); }
+  async autoDelivery(t,actor) { return autoDeliver(t,this.vault,this.audit.bind(this),actor); }
+  get resourceManager() { return new ResourceManager(this.db, this.vault, this.fetcher, this.audit.bind(this),(t,actor)=>this.autoDelivery(t,actor)); }
   get jmsUsage() { return new JmsUsage(this.db,this.vault,this.jmsFetcher,this.audit.bind(this)); }
   async inspectResource(resourceId,actor) {
     const resource=await this.resourceManager.get(resourceId),data=this.vault.open(resource.encrypted);
@@ -99,8 +104,16 @@ export class ControlService {
     catch(error) {if(!updatedJms.length || error.status!==502)throw error;return {id:resourceId,subscriptionInfo:resource.subscriptionInfo,updatedJms,failedJms,headerError:true};}
   }
   async addResource(body, actor) { return this.resourceManager.add(body, actor); }
-  async refreshResource(resourceId, actor) { return this.resourceManager.refresh(resourceId, actor); }
+  async refreshResource(resourceId, actor) { const result=await this.resourceManager.refresh(resourceId, actor);const resource=await this.resourceManager.get(resourceId);await this.countries.refresh(this.vault.open(resource.encrypted).nodes);return result; }
   async refreshAll(actor, { dueOnly = false } = {}) {
+    const owner=id(),started=Date.now();
+    const acquired=await this.db.tx(async t=>{const old=await t.get("jobs","subscription-refresh");if(old?.leaseUntil>started)return false;await t.put("jobs","subscription-refresh",{...old,id:"subscription-refresh",owner,leaseUntil:started+240000,lastStarted:now()});return true;});
+    if(!acquired)return [{skipped:true,reason:"已有订阅刷新任务运行"}];
+    try {const results=await this.refreshAllCore(actor,{dueOnly});await this.finishRefresh(owner,false);return results;}
+    catch(error){await this.finishRefresh(owner,true);throw error;}
+  }
+  async finishRefresh(owner,failed) {await this.db.tx(async t=>{const job=await t.get("jobs","subscription-refresh");if(job?.owner===owner)await t.put("jobs",job.id,{...job,owner:null,leaseUntil:0,...(failed?{lastFailed:now()}:{lastCompleted:now(),lastFailed:null})});});}
+  async refreshAllCore(actor, { dueOnly = false } = {}) {
     const results = [],
       settings = await this.db.get("settings", "main");
     for (const r of await this.db.list("resources")) {
@@ -121,7 +134,14 @@ export class ControlService {
     }
     const jmsAccounts=await this.jmsUsage.list();
     await this.jmsUsage.refreshServices(jmsAccounts.map(a=>a.serviceId),actor,{dueOnly,interval:settings.interval});
+    await this.refreshCountries();
     return results;
+  }
+  async refreshCountries() {
+    const resources=await this.db.list("resources"),nodes=resources.filter(r=>!r.deletedAt).flatMap(r=>this.vault.open(r.encrypted).nodes);
+    const latest=(await this.db.list("releases")).sort((a,b)=>b.revision-a.revision)[0];
+    if(latest)nodes.push(...this.vault.open(latest.encrypted).flatMap(p=>p.nodes));
+    return this.countries.refresh(nodes);
   }
   async pool(body, poolId, actor) {
     return this.db.tx(async (t) => {
@@ -151,6 +171,7 @@ export class ControlService {
       };
       await t.put("pools", p.id, p);
       await this.audit(t, "保存资源池", p.name, actor);
+      await this.autoDelivery(t,actor);
       return p;
     });
   }
@@ -376,6 +397,8 @@ export class ControlService {
         const old = await t.get("releases", body.rollbackId);
         if (!old) fail("历史版本不存在", 404);
         snapshot = this.vault.open(old.encrypted);
+        const settings=await t.get("settings","main");
+        if(settings.autoSync){await t.put("settings","main",{...settings,autoSync:false});await this.audit(t,"回滚暂停自动同步","工作空间",actor);}
       } else {
         const resources = await t.list("resources");
         snapshot = (await t.list("pools")).map((p) => ({
@@ -465,7 +488,8 @@ export class ControlService {
     });
   }
   async clientRouteNames(t, nodes) { return clientRouteNames(t, this.vault, nodes); }
-  async clientPolicy(session) {
+  async clientRouteMetadata(t,nodes) { return clientRouteNames(t,this.vault,nodes,{metadata:true,countries:await this.countries.countries(t,nodes)}); }
+  async clientPolicy(session, { stableRouteIds=false } = {}) {
     this.requireFeishu(session);
     return this.db.tx(async (t) => {
       const d = await t.get("devices", session.deviceId);
@@ -473,7 +497,8 @@ export class ControlService {
       const settings = await t.get("settings", "main");
       const { nodes, revision, pools } = await this.assignedNodes(t, d.employeeId);
       const names = settings.deliveryMode === "gateway" ? new Map() : await this.clientRouteNames(t, nodes);
-      const tagsById = new Map([...names].map(([id, name]) => [id, `${name} · ${id}`]));
+      const tagsById = new Map([...names].map(([id, name]) => [id, stableRouteIds?`relay-node-${id}`:`${name} · ${id}`]));
+      const routeMetadata=settings.deliveryMode==="gateway"?[]:[...await this.clientRouteMetadata(t,nodes)].map(([id,info])=>({...info,tag:tagsById.get(id)}));
       let outbounds;
       if (settings.deliveryMode === "gateway") {
         const g = d.gatewayId && (await t.get("gateways", d.gatewayId));
@@ -509,6 +534,7 @@ export class ControlService {
         authentication: "feishu",
         deviceId: d.id,
         metering: settings.deliveryMode === "gateway" ? "gateway" : "unmetered",
+        routeMetadata: routeMetadata.filter(r=>tags.includes(r.tag)),
         excludedRoutes: settings.deliveryMode === "gateway" ? [] : nodes
           .filter((n) => clientCompatibility(n.outbound))
           .map((n) => ({ name: n.name, reason: clientCompatibility(n.outbound) })),

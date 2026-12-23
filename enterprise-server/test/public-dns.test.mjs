@@ -22,3 +22,9 @@ test("unknown IPv6 does not erase a known IPv4 country, and private IPs are neve
  const geo=new NodeCountries(db,{resolve:async()=>[{address:"2001:4860:4860::8888"},{address:"8.8.8.8"},{address:"192.168.1.1"}],locate:ip=>ip==="8.8.8.8"?"US":null});
  await geo.refresh([{id:"a",server:"host.example.com"}]);const row=(await db.list("nodeCountries"))[0];assert.equal(row.countryCode,"US");assert.equal(row.countryIp,"8.8.8.8");assert.equal(row.ips.length,2);
 });
+test("a delayed country lookup cannot indefinitely block an authorized connection",async t=>{
+ const db=await openStore({file:":memory:"});t.after(()=>db.close());const geo=new NodeCountries(db);let finish;
+ geo.refresh=()=>new Promise(resolve=>finish=resolve);
+ await geo.ensure([{server:"slow.example.com"}],{timeout:10});finish();
+ geo.refresh=async()=>{throw new Error("metadata unavailable");};await geo.ensure([]);
+});

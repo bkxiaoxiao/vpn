@@ -16,11 +16,19 @@ export const serverHost = server => String(server||"").toLowerCase().replace(/^\
 
 export class NodeCountries {
   constructor(db,{resolve=dns.lookup,locate=ipCountry,resolvePublic=publicAddresses}={}){Object.assign(this,{db,resolve,locate,resolvePublic});this.pending=new Map();}
+  async ensure(nodes,{timeout=6000}={}) {
+    // Country labels must never prevent an authorized employee connecting.
+    // A late DNS response can still populate the next policy's cache.
+    let timer;
+    try { await Promise.race([this.refresh(nodes).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,timeout);})]); }
+    finally { clearTimeout(timer); }
+  }
   async refresh(nodes,{force=false}={}) {
-    const cache=new Map((await this.db.list("nodeCountries")).map(r=>[r.host,r]));
     // Literal IPs are looked up directly in memory by countries(). Do not add
     // network/database work to every policy request for those common nodes.
     const hosts=[...new Set(nodes.map(n=>serverHost(n.server||n.outbound?.server)).filter(h=>h&&!isIP(h)))];
+    if(!hosts.length)return {checked:0,updated:0};
+    const cache=new Map((await this.db.list("nodeCountries")).map(r=>[r.host,r]));
     const due=hosts.filter(h=>force||!cache.has(h)||cache.get(h).lookupVersion!==2||Date.parse(cache.get(h).expiresAt)<=Date.now());let index=0,updated=0;
     await Promise.all(Array.from({length:Math.min(8,due.length)},async()=>{
       while(index<due.length){const host=due[index++];if(this.pending.has(host)){await this.pending.get(host);continue;}

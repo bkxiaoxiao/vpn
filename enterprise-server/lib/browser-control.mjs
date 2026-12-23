@@ -62,7 +62,7 @@ export class BrowserControl {
   }
   async directPolicy(session) {
     const countries=await this.db.tx(t=>this.state(t,session,true));
-    await this.service.countries.refresh(countries.nodes);
+    await this.service.countries.ensure(countries.nodes);
     return this.db.tx(async t => {
       const state = await this.state(t, session, true);
       const names = await this.service.clientRouteNames(t, state.nodes);

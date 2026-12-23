@@ -499,7 +499,7 @@ export class ControlService {
       if((await t.get("settings","main")).deliveryMode==="gateway")return [];
       return (await this.assignedNodes(t,d.employeeId)).nodes;
     });
-    await this.countries.refresh(countryNodes);
+    await this.countries.ensure(countryNodes);
     return this.db.tx(async (t) => {
       const d = await t.get("devices", session.deviceId);
       if (!d || d.revokedAt) fail("设备已停用", 403);

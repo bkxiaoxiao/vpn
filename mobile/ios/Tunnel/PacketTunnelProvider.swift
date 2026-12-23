@@ -82,7 +82,7 @@ actor TunnelEngine {
         case "status":break
         default:throw RelayFailure("不支持的 VPN 操作")
         }
-        return try JSONEncoder().encode(TunnelSnapshot(authenticated:run != nil,name:name,message:message,pool:pool,route:route,revision:policy?.revision ?? 0,pools:policy?.pools.map{PoolSummary(id:$0.id,name:$0.name,routes:$0.routes)} ?? [],delays:delays))
+        return try JSONEncoder().encode(TunnelSnapshot(authenticated:run != nil,name:name,message:message,pool:pool,route:route,revision:policy?.revision ?? 0,pools:policy?.pools.map{PoolSummary(id:$0.id,name:$0.name,routes:$0.routes)} ?? [],delays:delays,routeMetadata:policy.map{p in p.routes.compactMap{p.routePresentation[$0]}}))
     }
     private static func freePort() throws -> Int {let fd=socket(AF_INET,SOCK_STREAM,0);guard fd>=0 else{throw RelayFailure("无法分配控制端口")};defer{Darwin.close(fd)};var a=sockaddr_in();a.sin_len=UInt8(MemoryLayout<sockaddr_in>.size);a.sin_family=sa_family_t(AF_INET);a.sin_addr.s_addr=inet_addr("127.0.0.1");var len=socklen_t(MemoryLayout<sockaddr_in>.size);guard withUnsafePointer(to:&a,{$0.withMemoryRebound(to:sockaddr.self,capacity:1){Darwin.bind(fd,$0,len)}})==0,withUnsafeMutablePointer(to:&a,{$0.withMemoryRebound(to:sockaddr.self,capacity:1){getsockname(fd,$0,&len)}})==0 else{throw RelayFailure("无法分配控制端口")};return Int(UInt16(bigEndian:a.sin_port))}
 }

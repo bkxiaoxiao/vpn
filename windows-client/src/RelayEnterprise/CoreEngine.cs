@@ -9,7 +9,7 @@ namespace RelayEnterprise;
 
 public sealed class CoreEngine(string directory, string? corePath = null) : IDisposable
 {
-    sealed record Runtime(Guid Id, CoreController Control, IReadOnlyList<string> Routes, int Revision, DateTimeOffset Expires);
+    sealed record Runtime(Guid Id, CoreController Control, IReadOnlyList<string> Routes, int Revision, DateTimeOffset Expires, JsonArray Outbounds);
     Process? process;
     Runtime? runtime;
     long lifecycle;
@@ -26,14 +26,14 @@ public sealed class CoreEngine(string directory, string? corePath = null) : IDis
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop(); return port;
     }
-    public async Task Start(Policy policy, string selected, CancellationToken cancellation, AppRoutingSettings? appRouting = null)
+    public async Task Start(Policy policy, string selected, CancellationToken cancellation, AppRoutingSettings? appRouting = null, int? reusePort = null)
     {
         Stop();
         var epoch = lifecycle;
         if (policy.Expires <= DateTimeOffset.UtcNow || !policy.Routes.Contains(selected)) throw new ClientFailure("授权线路已失效，请重新同步。");
         var core = corePath ?? Path.Combine(AppContext.BaseDirectory, "core", "sing-box.exe");
         if (!File.Exists(core)) throw new ClientFailure("安装包缺少代理核心，请重新安装。");
-        Port = FreePort(); var controlPort = FreePort(); while (controlPort == Port) controlPort = FreePort();
+        Port = reusePort ?? FreePort(); var controlPort = FreePort(); while (controlPort == Port) controlPort = FreePort();
         var selector = "relay-active-" + Guid.NewGuid().ToString("N");
         var secret = ProtocolSecurity.Base64Url(RandomNumberGenerator.GetBytes(32));
         var controller = new CoreController(controlPort, secret, selector);
@@ -63,7 +63,7 @@ public sealed class CoreEngine(string directory, string? corePath = null) : IDis
             }
             cancellation.ThrowIfCancellationRequested();
             if (lifecycle != epoch) throw new OperationCanceledException();
-            var run = new Runtime(Guid.NewGuid(), controller, policy.Routes, policy.Revision, policy.Expires);
+            var run = new Runtime(Guid.NewGuid(), controller, policy.Routes, policy.Revision, policy.Expires, (JsonArray)policy.Outbounds.DeepClone());
             var started = new Process { StartInfo = Info(core, "run", "-c", file), EnableRaisingEvents = true };
             started.Exited += (_, _) => { if (runtime?.Id == run.Id) UnexpectedExit?.Invoke(); };
             process = started; runtime = run;
@@ -107,14 +107,14 @@ public sealed class CoreEngine(string directory, string? corePath = null) : IDis
     public void Renew(Policy policy)
     {
         var run = runtime;
-        if (run is null || !Running || run.Revision != policy.Revision || !run.Routes.SequenceEqual(policy.Routes) || policy.Expires <= DateTimeOffset.UtcNow) throw new ClientFailure("运行配置已变更，请重新连接。");
-        runtime = run with { Expires = policy.Expires };
+        if (run is null || !Running || policy.Revision < run.Revision || !JsonNode.DeepEquals(run.Outbounds,policy.Outbounds) || !run.Routes.SequenceEqual(policy.Routes) || policy.Expires <= DateTimeOffset.UtcNow) throw new ClientFailure("运行配置已变更，请重新连接。");
+        runtime = run with { Expires = policy.Expires, Revision = policy.Revision };
     }
     public void Stop()
     {
         lifecycle++;
         var old = process; process = null; var previous = runtime; runtime = null; Port = 0;
-        if (old is not null) { try { if (!old.HasExited) old.Kill(true); } catch { } old.Dispose(); }
+        if (old is not null) { try { if (!old.HasExited) { old.Kill(true); old.WaitForExit(5000); } } catch { } old.Dispose(); }
         job?.Dispose(); job = null;
         previous?.Control.Dispose();
         try { File.Delete(file); } catch { }

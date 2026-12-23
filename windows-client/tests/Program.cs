@@ -72,6 +72,10 @@ static class Tests
             JsonObject GroupedData() => new() { ["authentication"] = "feishu", ["revision"] = 1, ["expiresAt"] = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O"), ["config"] = new JsonObject { ["outbounds"] = nodes.DeepClone() },
                 ["resourcePools"] = new JsonArray(new JsonObject { ["id"] = "asia", ["name"] = "亚洲", ["routes"] = new JsonArray(tags[0]) }, new JsonObject { ["id"] = "world", ["name"] = "欧美", ["routes"] = new JsonArray(tags[1], tags[2]) }) };
             var grouped = new Policy(GroupedData());
+            var displayData=GroupedData();displayData["routeMetadata"]=new JsonArray(new JsonObject{["tag"]=tags[0],["name"]="Friendly route",["countryCode"]="US",["quotaAvailable"]=true});
+            Ensure(new Policy(displayData).Presentation[tags[0]].QuotaAvailable,"Quota metadata not parsed");
+            displayData["routeMetadata"]![0]!["tag"]="unauthorized";
+            await Fails(()=>Task.FromResult(new Policy(displayData)),"Unauthorized metadata accepted");
             Ensure(grouped.Pools.Count == 2 && grouped.Pools[0].Routes.SequenceEqual(tags.Take(1)), "Pool membership mismatch");
             var invalidGroup = GroupedData(); invalidGroup["resourcePools"]![0]!["routes"] = new JsonArray("unauthorized");
             await Fails(() => Task.FromResult(new Policy(invalidGroup)), "Unauthorized pool route accepted");
@@ -104,6 +108,10 @@ static class Tests
             Ensure(await core.Latency(tags[2], CancellationToken.None, target) is null && await core.Selected(CancellationToken.None) == tags[1], "Probe changed active route or fabricated latency");
             core.Renew(Sample((JsonArray)nodes.DeepClone(), DateTimeOffset.UtcNow.AddMinutes(10)));
             Ensure(core.RunId == run, "Lease refresh restarted core");
+            var rotated=(JsonArray)nodes.DeepClone();rotated[0]!["server_port"]=ports["b"];
+            await core.Start(Sample(rotated),tags[0],CancellationToken.None,reusePort:port);
+            Ensure(core.Port==port && core.RunId!=run && await Traffic()=="route-b","Automatic reload must preserve proxy port and route traffic through new credentials");
+            Console.WriteLine("PASS route metadata validation and configuration reload preserves local proxy port");
             core.Stop(); Ensure(!File.Exists(file) && core.RunId is null && core.Port == 0, "Stop left credentials/control state");
             Console.WriteLine("PASS controller authentication, HTTPS latency, selection isolation and cleanup");
             var probeDirectory = Path.Combine(directory, "manual-probe"); LocalStorage.EnsurePrivateDirectory(probeDirectory);

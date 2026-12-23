@@ -4,6 +4,7 @@ import { parseSubscriptionInfo } from "./subscription-info.mjs";
 import { clientCompatibility } from "./client-compatibility.mjs";
 import { chromeProxyIssue } from "./chrome-proxy.mjs";
 import { jmsNodeService } from "./jms-usage.mjs";
+import { reconcileNodes } from "./subscription-identity.mjs";
 
 export function effectiveNodes(data, includeRemoved = false) {
   return data.nodes.filter(n => includeRemoved || !data.removedNodes?.[n.id]).map(n => {
@@ -36,7 +37,7 @@ const unchanged = (current, old) => {
     fail("资源已变更，请刷新后重试", 409);
 };
 export class ResourceManager {
-  constructor(db, vault, fetcher, audit) { Object.assign(this, { db, vault, fetcher, audit }); }
+  constructor(db, vault, fetcher, audit, changed = async () => {}) { Object.assign(this, { db, vault, fetcher, audit, changed }); }
   async get(resourceId, body = {}, allowDeleted = false) {
     const r = await this.db.get("resources", resourceId);
     if (!r || (r.deletedAt && !allowDeleted)) fail("资源不存在或已删除", 404);
@@ -61,7 +62,7 @@ export class ResourceManager {
     const r = { id: id(), name, vendor, format: body.format ? text(body.format, "资源格式", 30) : "自动识别",
       nodeCount: parsed.data.nodes.length, status: "已解析", createdAt: now(), updatedAt: now(), version: 1,
       subscriptionInfo: parsed.subscriptionInfo, encrypted: this.vault.seal(parsed.data) };
-    await this.db.tx(async t => { await t.put("resources", r.id, r); await this.audit(t, "导入资源", name, actor); });
+    await this.db.tx(async t => { await t.put("resources", r.id, r); await this.audit(t, "导入资源", name, actor); await this.changed(t,actor); });
     return { id: r.id, nodeCount: r.nodeCount, warnings: parsed.warnings };
   }
   async edit(resourceId, body, actor) {
@@ -72,7 +73,7 @@ export class ResourceManager {
     const next = { ...old, name, vendor, format, version: (old.version || 0) + 1,
       nodeCount: effectiveNodes(parsed.data).length, encrypted: this.vault.seal(parsed.data),
       ...(body.url || body.content ? { updatedAt: now(), status: "已解析", refreshErrorAt: null, infoErrorAt:null, subscriptionInfo: parsed.subscriptionInfo } : {}) };
-    await this.db.tx(async t => { unchanged(await t.get("resources", old.id), old); await t.put("resources", old.id, next); await this.audit(t, "修改资源", name, actor); });
+    await this.db.tx(async t => { unchanged(await t.get("resources", old.id), old); await t.put("resources", old.id, next); await this.audit(t, "修改资源", name, actor); await this.changed(t,actor); });
     return { id: old.id, nodeCount: next.nodeCount, warnings: parsed.warnings };
   }
   async refresh(resourceId, actor) {
@@ -89,9 +90,10 @@ export class ResourceManager {
       });
       fail("订阅更新失败，已保留原配置及上次流量信息", 502);
     }
+    parsed.data.nodes = reconcileNodes(data.nodes, parsed.data.nodes);
     const next = { ...old, version: (old.version || 0) + 1, nodeCount: effectiveNodes(parsed.data).length,
       status: "已解析", updatedAt: now(), refreshErrorAt: null, infoErrorAt:null, subscriptionInfo: parsed.subscriptionInfo, encrypted: this.vault.seal(parsed.data) };
-    await this.db.tx(async t => { unchanged(await t.get("resources", old.id), old); await t.put("resources", old.id, next); await this.audit(t, "更新订阅", old.name, actor); });
+    await this.db.tx(async t => { unchanged(await t.get("resources", old.id), old); await t.put("resources", old.id, next); await this.audit(t, "更新订阅", old.name, actor); await this.changed(t,actor); });
     return { id: old.id, nodeCount: next.nodeCount, warnings: parsed.warnings };
   }
   async inspect(resourceId, actor) {
@@ -123,6 +125,7 @@ export class ResourceManager {
       unchanged(await t.get("resources", old.id), old);
       await t.put("resources", old.id, { ...old, deletedAt: restore ? null : now(), version: (old.version || 0) + 1 });
       await this.audit(t, restore ? "恢复资源" : "删除资源（回收站）", old.name, actor);
+      await this.changed(t,actor);
     });
     return { ok: true };
   }
@@ -160,6 +163,7 @@ export class ResourceManager {
       unchanged(await t.get("resources", old.id), old);
       await t.put("resources", old.id, { ...old, nodeCount: effectiveNodes(data).length, version: (old.version || 0) + 1, encrypted: this.vault.seal(data) });
       await this.audit(t, labels[action], old.name + " · " + original.name, actor);
+      await this.changed(t,actor);
     });
     return { ok: true };
   }

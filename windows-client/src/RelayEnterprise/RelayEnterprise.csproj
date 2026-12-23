@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>RelayEnterprise</AssemblyName>
     <RootNamespace>RelayEnterprise</RootNamespace>
-    <Version>0.1.5</Version>
+    <Version>0.1.6</Version>
     <Company>Relay Enterprise</Company>
     <Product>Relay 企业连接</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -17,5 +17,6 @@
     <PublishReadyToRun>false</PublishReadyToRun>
     <DebugType>none</DebugType>
   </PropertyGroup>
-  <ItemGroup><Resource Include="Assets/Relay.ico" /></ItemGroup>
+  <ItemGroup><Resource Include="Assets/Relay.ico" /><Resource Include="../../../client-assets/flags/*.png" Link="Assets/flags/%(Filename)%(Extension)" /></ItemGroup>
+  <ItemGroup><Content Include="../../../client-assets/FLAG-LICENSE" Link="FLAG-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

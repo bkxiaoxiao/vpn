@@ -28,7 +28,7 @@ public sealed class ClientModel : INotifyPropertyChanged
     public ResourcePool? SelectedPool { get => selectedPool; set { if (!refiltering && value is not null) ChoosePool(value.Id); } }
     public bool CanPickPool => IsAuthenticated && ResourcePools.Count > 0 && !Busy;
     public bool CanMeasure => HasRoutes && !Busy && !MeasuringLatency;
-    public string ActiveRouteLabel => IsConnected && activeRoute is not null ? "当前连接：" + activeRoute.Split(" · ")[0] + (SelectedPool?.Routes.Contains(activeRoute) == true ? "" : "（其他资源池；选择下方线路可切换）") : "";
+    public string ActiveRouteLabel => IsConnected && activeRoute is not null ? "当前连接：" + (policy?.Presentation.GetValueOrDefault(activeRoute)?.Name ?? activeRoute.Split(" · ")[0]) + (SelectedPool?.Routes.Contains(activeRoute) == true ? "" : "（其他资源池；选择下方线路可切换）") : "";
     bool maintenanceRunning;
     bool protocolReady = true;
     string address;
@@ -131,14 +131,19 @@ public sealed class ClientModel : INotifyPropertyChanged
     {
         var (service, bearer) = await Authorize(cancellation); var next = await service.Policy(bearer, cancellation);
         if (generation != epoch) return;
-        var changed = policy is null || policy.Revision != next.Revision || !policy.Routes.SequenceEqual(next.Routes);
+        var changed = policy is null || !System.Text.Json.Nodes.JsonNode.DeepEquals(policy.Outbounds,next.Outbounds) || !policy.Routes.SequenceEqual(next.Routes);
         var poolChanged = !SamePools(ResourcePools, next.Pools);
         if (changed || poolChanged) { CancelProbes(); poolLatency.Clear(); }
         if (changed)
         {
-            if (IsConnected) Disconnect();
+            if (IsConnected) {
+                var retained=activeRoute is not null && next.Routes.Contains(activeRoute)?activeRoute:next.Pools.FirstOrDefault(p=>p.Id==selectedPool?.Id)?.Routes.FirstOrDefault() ?? next.Routes[0];
+                var retainedPort=core.Port;
+                try {await core.Start(next,retained,cancellation,AppRouting,retainedPort);if(generation!=epoch){core.Stop();return;}activeRoute=retained;}catch{Disconnect();throw;}
+            }
             allRouteViews.Clear(); foreach (var route in next.Routes) allRouteViews.Add(new(route));
         }
+        foreach(var view in allRouteViews)view.SetPresentation(next.Presentation.GetValueOrDefault(view.Tag));
         var previousPool = selectedPool?.Id;
         policy = next; lastSync = DateTimeOffset.UtcNow; ResourcePools = next.Pools;
         selectedPool = ResourcePools.FirstOrDefault(p => p.Id == previousPool) ?? ResourcePools[0];
@@ -302,7 +307,9 @@ public sealed class ClientModel : INotifyPropertyChanged
             await Authorize(CancellationToken.None);
             if (generation != epoch) return;
             if (IsConnected && !core.Running) { Disconnect(); Say("代理核心已停止，登录仍有效，请重新连接。"); }
-            if (!Busy && (lastSync is null || DateTimeOffset.UtcNow - lastSync > TimeSpan.FromMinutes(5) || policy?.Expires <= DateTimeOffset.UtcNow)) await Synchronize(epoch, CancellationToken.None);
+            if (!Busy && (lastSync is null || DateTimeOffset.UtcNow - lastSync > TimeSpan.FromMinutes(5) || policy?.Expires <= DateTimeOffset.UtcNow)) {
+                Busy=true;Changed();try{await Synchronize(epoch,CancellationToken.None);}finally{if(generation==epoch){Busy=false;Changed();}}
+            }
             if (!Busy) StartProbesIfDue();
         }
         catch (Exception error) { if (generation == epoch) HandleFailure(error); }

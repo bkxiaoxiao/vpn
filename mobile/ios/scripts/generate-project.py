@@ -8,7 +8,7 @@ def add(key,isa,**kw):
     i=uid(key); objects[i]={'isa':isa,**kw}; return i
 def file(path,kind): return add('file:'+path,'PBXFileReference',lastKnownFileType=kind,path=path,sourceTree='<group>')
 def build(key,ref,**kw): return add('build:'+key,'PBXBuildFile',fileRef=ref,**kw)
-shared=['Shared/EnterpriseAPI.swift','Shared/CoreController.swift','Shared/MobileConfig.swift']
+shared=['Shared/EnterpriseAPI.swift','Shared/CoreController.swift','Shared/MobileConfig.swift','Shared/RoutePresentation.swift']
 app=['Relay/RelayApp.swift','Relay/RelayModel.swift','Relay/ContentView.swift']
 tunnel=['Tunnel/PacketTunnelProvider.swift','Tunnel/TunnelPlatform.swift']
 test_paths=['Tests/RelayPolicyTests.swift']
@@ -16,11 +16,13 @@ refs={p:file(p,'sourcecode.swift') for p in shared+app+tunnel+test_paths}
 lib=file('Frameworks/Libbox.xcframework','wrapper.xcframework')
 privacy=file('Relay/PrivacyInfo.xcprivacy','text.xml')
 assets=file('Relay/Assets.xcassets','folder.assetcatalog')
+flags=file('../../client-assets/flags','folder')
+flag_license=file('../../client-assets/FLAG-LICENSE','text')
 app_product=add('app-product','PBXFileReference',explicitFileType='wrapper.application',path='Relay.app',sourceTree='BUILT_PRODUCTS_DIR')
 ext_product=add('ext-product','PBXFileReference',explicitFileType='wrapper.app-extension',path='RelayTunnel.appex',sourceTree='BUILT_PRODUCTS_DIR')
 products=add('products','PBXGroup',children=[app_product,ext_product],name='Products',sourceTree='<group>')
-group=add('root-group','PBXGroup',children=list(refs.values())+[lib,privacy,assets,products],sourceTree='<group>')
-common={'IPHONEOS_DEPLOYMENT_TARGET':'16.0','SWIFT_VERSION':'5.0','SDKROOT':'iphoneos','TARGETED_DEVICE_FAMILY':'1,2','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'1','MARKETING_VERSION':'0.1.0','CLANG_ENABLE_MODULES':'YES','SWIFT_STRICT_CONCURRENCY':'minimal','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','OTHER_LDFLAGS':['$(inherited)','-lresolv']}
+group=add('root-group','PBXGroup',children=list(refs.values())+[lib,privacy,assets,flags,flag_license,products],sourceTree='<group>')
+common={'IPHONEOS_DEPLOYMENT_TARGET':'16.0','SWIFT_VERSION':'5.0','SDKROOT':'iphoneos','TARGETED_DEVICE_FAMILY':'1,2','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'2','MARKETING_VERSION':'0.1.1','CLANG_ENABLE_MODULES':'YES','SWIFT_STRICT_CONCURRENCY':'minimal','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','OTHER_LDFLAGS':['$(inherited)','-lresolv']}
 def configs(key,settings):
     cs=[]
     for mode in ['Debug','Release']:
@@ -35,7 +37,7 @@ embedext=add('embedext','PBXCopyFilesBuildPhase',buildActionMask='2147483647',ds
 ext=add('extension','PBXNativeTarget',name='RelayTunnel',productName='RelayTunnel',productReference=ext_product,productType='com.apple.product-type.app-extension',buildConfigurationList=configs('ext',{'PRODUCT_BUNDLE_IDENTIFIER':'cn.wlkey.relay.ios.tunnel','PRODUCT_NAME':'$(TARGET_NAME)','INFOPLIST_FILE':'Tunnel/Info.plist','CODE_SIGN_ENTITLEMENTS':'Tunnel/Tunnel.entitlements','APPLICATION_EXTENSION_API_ONLY':'YES','SKIP_INSTALL':'YES','FRAMEWORK_SEARCH_PATHS':['$(inherited)','$(PROJECT_DIR)/Frameworks'],'LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks','@executable_path/../../Frameworks']}),buildPhases=[sources('ext',shared+tunnel),frameworks('ext',[lib]),resources('ext',[])],buildRules=[],dependencies=[])
 proxy=add('targetproxy','PBXContainerItemProxy',containerPortal=uid('project'),proxyType='1',remoteGlobalIDString=ext,remoteInfo='RelayTunnel')
 dependency=add('target-dependency','PBXTargetDependency',target=ext,targetProxy=proxy)
-main=add('app','PBXNativeTarget',name='Relay',productName='Relay',productReference=app_product,productType='com.apple.product-type.application',buildConfigurationList=configs('app',{'PRODUCT_BUNDLE_IDENTIFIER':'cn.wlkey.relay.ios','PRODUCT_NAME':'$(TARGET_NAME)','INFOPLIST_FILE':'Relay/Info.plist','ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_ENTITLEMENTS':'Relay/Relay.entitlements','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks']}),buildPhases=[sources('app',shared+app),frameworks('app',[]),resources('app',[build('privacy',privacy),build('assets',assets)]),embedext],buildRules=[],dependencies=[dependency])
+main=add('app','PBXNativeTarget',name='Relay',productName='Relay',productReference=app_product,productType='com.apple.product-type.application',buildConfigurationList=configs('app',{'PRODUCT_BUNDLE_IDENTIFIER':'cn.wlkey.relay.ios','PRODUCT_NAME':'$(TARGET_NAME)','INFOPLIST_FILE':'Relay/Info.plist','ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_ENTITLEMENTS':'Relay/Relay.entitlements','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks']}),buildPhases=[sources('app',shared+app),frameworks('app',[]),resources('app',[build('privacy',privacy),build('assets',assets),build('flags',flags),build('flag-license',flag_license)]),embedext],buildRules=[],dependencies=[dependency])
 test_product=add('test-product','PBXFileReference',explicitFileType='wrapper.cfbundle',path='RelayTests.xctest',sourceTree='BUILT_PRODUCTS_DIR')
 objects[products]['children'].append(test_product)
 tests=add('tests','PBXNativeTarget',name='RelayTests',productName='RelayTests',productReference=test_product,productType='com.apple.product-type.bundle.unit-test',buildConfigurationList=configs('tests',{'PRODUCT_BUNDLE_IDENTIFIER':'cn.wlkey.relay.ios.tests','PRODUCT_NAME':'$(TARGET_NAME)','GENERATE_INFOPLIST_FILE':'YES','TEST_HOST':'$(BUILT_PRODUCTS_DIR)/Relay.app/Relay','BUNDLE_LOADER':'$(TEST_HOST)','ENABLE_TESTING_SEARCH_PATHS':'YES','FRAMEWORK_SEARCH_PATHS':['$(inherited)','$(PROJECT_DIR)/Frameworks']}),buildPhases=[sources('tests',shared+test_paths),frameworks('tests',[lib]),resources('tests',[])],buildRules=[],dependencies=[add('tests-dependency','PBXTargetDependency',target=main)])

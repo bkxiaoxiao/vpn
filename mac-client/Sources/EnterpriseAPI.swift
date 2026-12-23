@@ -26,6 +26,7 @@ struct Policy {
     let metering: String
     let pools: [ResourcePool]
     let compatibilityWarning: String
+    let routePresentation: [String:RoutePresentation]
     init(data: Data) throws {
         guard let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               j["authentication"] as? String == "feishu", let revision = j["revision"] as? Int,
@@ -51,10 +52,12 @@ struct Policy {
             guard Set(parsed.flatMap(\.routes)) == Set(routes) else { throw RelayFailure("资源池线路信息不完整，请重新同步") }
             self.pools = parsed
         } else { self.pools = [ResourcePool(id: "legacy", name: "全部已授权线路（服务端未分组）", routes: routes)] }
+        self.routePresentation = try RoutePresentation.read(j["routeMetadata"],routes:routes)
         let excluded = j["excludedRoutes"] as? [[String: Any]] ?? []
         self.compatibilityWarning = excluded.isEmpty ? "" : "\(excluded.count) 条 SOCKS+TLS 线路与当前核心不兼容，已排除；请管理员更换协议。"
         self.revision = revision; self.expires = expires; self.config = config; self.routes = routes; self.metering = j["metering"] as? String ?? "unmetered"
     }
+    var configSignature:Data { (try? JSONSerialization.data(withJSONObject:config,options:.sortedKeys)) ?? Data() }
     static func date(_ value: String) -> Date? {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.date(from: value) ?? ISO8601DateFormatter().date(from: value)
@@ -80,6 +83,7 @@ struct EnterpriseAPI {
     func request(_ path: String, method: String = "GET", token: String? = nil, body: [String: Any]? = nil, timeout: TimeInterval = 20) async throws -> Data {
         guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw RelayFailure("服务地址无效") }
         var r = URLRequest(url: url); r.httpMethod = method; r.timeoutInterval = timeout
+        r.setValue("flags-v1",forHTTPHeaderField:"X-Relay-Route-Presentation")
         if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body { r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.httpBody = try JSONSerialization.data(withJSONObject: body) }
         let (data, response) = try await session.data(for: r)

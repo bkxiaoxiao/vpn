@@ -271,7 +271,7 @@ export async function createControlServer(config, options = {}) {
           );
         if (!session.deviceId) fail("需要设备令牌", 403);
         if (m === "GET" && p === "/api/client/policy") {
-          const data = await service.clientPolicy(session);
+          const data = await service.clientPolicy(session,{stableRouteIds:req.headers["x-relay-route-presentation"]==="flags-v1"});
           return json(res, 200, data);
         }
         if (m === "POST" && p === "/api/client/ack") {
@@ -409,6 +409,7 @@ export async function createControlServer(config, options = {}) {
           ![1, 2, 3, 5, 10].includes(b.limit) ||
           ![1, 4, 24].includes(b.grace) ||
           !["direct", "gateway"].includes(b.deliveryMode)
+          || (b.autoSync!==undefined && typeof b.autoSync!=="boolean")
         )
           fail("设置参数无效");
         const data = {
@@ -419,8 +420,10 @@ export async function createControlServer(config, options = {}) {
           deliveryMode: b.deliveryMode,
         };
         await db.tx(async (t) => {
+          const previous=await t.get("settings","main");data.autoSync=b.autoSync??previous.autoSync??false;
           await t.put("settings", "main", data);
           await service.audit(t, "保存工作空间设置", data.workspace, actor);
+          await service.autoDelivery(t,actor);
         });
         return json(res, 200, data);
       }

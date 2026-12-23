@@ -23,7 +23,7 @@ final class EnterpriseAPI {
     }
     JSONObject request(String path, String method, String token, JSONObject body) throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
-        c.setInstanceFollowRedirects(false); c.setConnectTimeout(15000); c.setReadTimeout(20000); c.setRequestMethod(method);
+        c.setRequestProperty("X-Relay-Route-Presentation","flags-v1"); c.setInstanceFollowRedirects(false); c.setConnectTimeout(15000); c.setReadTimeout(20000); c.setRequestMethod(method);
         if(token!=null)c.setRequestProperty("Authorization", "Bearer "+token);
         try {
             if(body!=null) { c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); try(var out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));} }

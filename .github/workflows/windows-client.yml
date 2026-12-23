@@ -1,8 +1,9 @@
 name: Windows client
 on:
   push:
-    branches: [main]
+    branches: [main, feature/country-flags-live-pools]
     paths:
+      - 'client-assets/**'
       - 'windows-client/**'
       - 'mac-client/Tests/core-fixture.py'
       - '.github/workflows/windows-client.yml'
@@ -39,7 +40,7 @@ jobs:
         run: ./windows-client/scripts/build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: Relay-Enterprise-0.1.5-Windows-x64
+          name: Relay-Enterprise-0.1.6-Windows-x64
           path: |
             windows-client/dist/*Setup.exe
             windows-client/dist/*Portable.zip

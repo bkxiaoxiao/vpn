@@ -11,7 +11,7 @@ export function hasAvailableQuota(info, failed = false, time = Date.now()) {
 
 const sameOutbound = (a, b) => a && b && JSON.stringify(a.outbound) === JSON.stringify(b.outbound);
 
-export async function clientRouteNames(t, vault, nodes) {
+export async function clientRouteNames(t, vault, nodes, {metadata=false,countries=new Map()}={}) {
   const sources = new Set(nodes.map(n => n.resourceId));
   const resources = new Map((await t.list("resources")).filter(r => sources.has(r.id)).map(r => [r.id, r]));
   const accounts = new Map((await t.list("jmsAccounts")).map(a => [a.serviceId, a]));
@@ -46,7 +46,8 @@ export async function clientRouteNames(t, vault, nodes) {
       ? !account || account.lastErrorAt
       : resource.infoErrorAt || resource.refreshErrorAt);
     const prefix = hasAvailableQuota(info, failed) ? "🟢" : "🔴";
-    names.set(node.id, `${prefix} ${String(node.name).replace(/^(?:(?:🔴|🟢)\s*)+/u, "")}`);
+    const name=String(node.name).replace(/^(?:(?:🔴|🟢)\s*)+/u, "");
+    names.set(node.id,metadata?{id:node.id,name:name.replace(/^(?:[\u{1F1E6}-\u{1F1FF}]{2}\s*)+/u,""),countryCode:countries.get(node.id)||null,quotaAvailable:prefix==="🟢"}:`${prefix} ${name}`);
   }
   return names;
 }

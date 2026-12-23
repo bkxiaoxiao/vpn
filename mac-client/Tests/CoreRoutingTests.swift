@@ -104,6 +104,22 @@ import Foundation
         print("PASS isolated manual pool probe leaves active route/port unchanged and removes temporary credentials")
         try engine.renewAuthorization(policy(ports, expires: Date().addingTimeInterval(600)))
         assert(engine.runId == run)
+        var displayData:[String:Any] = ["authentication":"feishu","revision":2,"expiresAt":ISO8601DateFormatter().string(from:Date().addingTimeInterval(600)),"config":authorized.config,"routeMetadata":[["tag":authorized.routes[0],"name":"Friendly route","countryCode":"US","quotaAvailable":true]]]
+        let colorful=try Policy(data:JSONSerialization.data(withJSONObject:displayData))
+        assert(colorful.routePresentation[authorized.routes[0]]?.asset == "us")
+        assert(colorful.routePresentation[authorized.routes[0]]?.compactTitle(delay:"1956 ms") == "🟢 US · Friendly route · 1956 ms")
+        assert(colorful.routePresentation[authorized.routes[0]]?.compactTitle(delay:"超时/不可达",failed:true) == "🔴 US · Friendly route · 超时/不可达")
+        try engine.renewAuthorization(colorful);assert(engine.runId == run)
+        displayData["routeMetadata"]=[["tag":authorized.routes[0],"name":"Friendly route","countryCode":"US","quotaAvailable":false]]
+        let gray=try Policy(data:JSONSerialization.data(withJSONObject:displayData));try engine.renewAuthorization(gray)
+        assert(gray.routePresentation[authorized.routes[0]]?.asset == "us-gray" && engine.runId == run)
+        displayData["routeMetadata"]=[["tag":"unauthorized","name":"Bad","quotaAvailable":true]]
+        do {_ = try Policy(data:JSONSerialization.data(withJSONObject:displayData));fatalError("Unauthorized metadata accepted")}catch{}
+        var rotatedPorts=ports;rotatedPorts["a"]=ports["b"]
+        try await engine.start(policy:policy(rotatedPorts),route:authorized.routes[0],reusePort:port)
+        assert(engine.port==port && engine.runId != run)
+        let rotatedTraffic=try traffic(port);assert(rotatedTraffic=="route-b")
+        print("PASS metadata-only changes preserve runtime; rotated route reloads on the same local proxy port")
         engine.stop(); assert(!engine.running && engine.port == 0 && engine.runId == nil)
         assert(!FileManager.default.fileExists(atPath: file.path))
         print("PASS renewed authorization preserves core; stopping removes control state and credentials")

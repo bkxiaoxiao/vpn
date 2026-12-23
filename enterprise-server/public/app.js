@@ -47,7 +47,7 @@ const navs = [
   ["resources", "globe", "订阅与节点"],
   ["pools", "layers", "资源池"],
   ["employees", "users", "员工与设备"],
-  ["releases", "shield", "配置发布"],
+  ["releases", "shield", "同步与版本"],
   ["audit", "history", "审计记录"],
   ["feishu", "link", "飞书集成"],
   ["settings", "settings", "工作空间设置"],
@@ -182,7 +182,7 @@ function overview() {
     button("刷新数据", "refresh", "refresh") + button("导入资源", "import", "plus", true)) +
     `<section class="stats">${stat("资源总数", state.resources.length, "个", "globe", sum(state.resources, "nodeCount") + " 个已解析节点")}${stat("已授权员工", active.length, "人", "users", devices.filter((d) => !d.revokedAt).length + " 台有效设备")}${stat("资源池", state.pools.length, "个", "layers", "按部门或员工分配已发布线路")}${stat("当前版本已生效", applied, "台", "shield", last ? "版本 v" + last.revision : "尚未发布配置")}</section>
     <section class="middle-grid"><article class="panel">${ph("资源分配", "员工与客户端沿用当前授权资源池", link("管理资源池", "pools"))}${table(["资源池", "节点", "已授权员工"], state.pools.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.count)}</td><td>${esc(p.members)} 人</td></tr>`))}</article>
-    <article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="health-item"><span>Chrome 扩展接入</span>${browserClientStatus()}</div><div class="health-item"><span>最新发布版本</span><b>${last ? "v" + last.revision : "尚未发布"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>需配置外部调度</b></div></div><div class="inline-note">供应商提供的剩余流量与到期信息可在“订阅与节点”中查看。</div></article></section>
+    <article class="panel">${ph("连接与同步", "仅展示服务端已确认的状态")}<div class="health-list" style="padding-top:20px"><div class="health-item"><span>飞书应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="health-item"><span>Chrome 扩展接入</span>${browserClientStatus()}</div><div class="health-item"><span>最新发布版本</span><b>${last ? "v" + last.revision : "尚未发布"}</b></div><div class="health-item"><span>订阅自动刷新</span><b>${state.refreshJob?.lastCompleted ? fmtDate(state.refreshJob.lastCompleted) : "等待外部定时任务"}</b></div></div><div class="inline-note">供应商提供的剩余流量与到期信息可在“订阅与节点”中查看。</div></article></section>
     <section class="bottom-grid"><article class="panel table-panel">${ph("订阅资源", "服务端解析与加密存储", link("查看全部", "resources"))}${resourcesTable(state.resources.slice(0, 4))}</article><article class="panel">${ph("最近活动", "可追溯的资源、授权和配置变更")}<div class="timeline">${state.logs.slice(0, 4).map((l) => `<div class="event"><b>${esc(l.action)}</b><p>${esc(l.target)}</p><small>${fmtDate(l.time)}</small></div>`).join("") || '<p class="muted">尚无操作记录</p>'}</div></article></section>`;
 }
 function resourcesTable(rows) {
@@ -199,7 +199,7 @@ function resources() {
     heading(
       "RESOURCE MANAGEMENT",
       "订阅与节点",
-      "集中管理外购资源；节点解析后，需加入资源池并发布配置。",
+      "集中管理外购资源；仅分配资源池中已选线路。自动模式下更新后直接生效。",
       button("刷新订阅", "sync", "refresh") +
         button("回收站", "resource-trash", "history") +
         button("导入资源", "import", "plus", true),
@@ -241,16 +241,17 @@ function employees() {
     `<section class="panel">${toolbar("搜索姓名、部门或飞书身份")}<div id="results">${employeeTable()}</div></section><div style="height:20px"></div>${note("停用员工会撤销企业会话和设备授权。Chrome 扩展仅同步已授权且浏览器兼容的已发布代理节点。")}`
   );
 }
+function deliveryHint(){return state.settings.autoSync ? "保存后自动同步到客户端" : "保存后请发布新版本"}
 function releases() {
   const last = state.releases[0];
   return (
     heading(
       "CONFIGURATION DELIVERY",
-      "配置发布",
-      "发布不可变配置快照；回滚生成新版本，保留完整历史。",
-      button("发布新版本", "publish", "plus", true),
+      "同步与版本",
+      state.settings.autoSync ? "资源池保存及订阅更新后自动生效；版本记录可追溯。" : "当前为手动发布模式；可在工作空间设置中启用资源池自动同步。",
+      button("保存手动快照", "publish", "plus", true),
     ) +
-    `<section class="panel release-hero"><div class="stat-top">当前已发布版本 ${badge(last ? "已发布" : "尚未发布", "neutral")}</div><div class="release-number">${last ? "v" + last.revision : "—"}</div><p>${last ? esc(last.note) : "先导入资源、创建资源池并授权员工，然后发布首个版本。"}</p><div class="detail-row"><span>发布时间</span><b>${fmtDate(last?.time)}</b></div><div class="detail-row"><span>应用确认</span><b>${state.employees.flatMap((e) => e.devices).filter((d) => d.ackStage === "applied" && d.ackRevision === last?.revision && !d.revokedAt).length} 台设备</b></div></section><div class="section-title"><h2>历史版本</h2></div><section class="panel">${table(
+    `<section class="panel release-hero"><div class="stat-top">配置同步模式 ${badge(state.settings.autoSync ? "自动同步资源池" : "手动发布", "neutral")}</div><div class="release-number">${last ? "v" + last.revision : "—"}</div><p>${last ? esc(last.note) : "先导入资源、创建资源池并授权员工，然后发布首个版本。"}</p><div class="detail-row"><span>发布时间</span><b>${fmtDate(last?.time)}</b></div><div class="detail-row"><span>应用确认</span><b>${state.employees.flatMap((e) => e.devices).filter((d) => d.ackStage === "applied" && d.ackRevision === last?.revision && !d.revokedAt).length} 台设备</b></div></section><div class="section-title"><h2>历史版本</h2></div><section class="panel">${table(
       ["版本", "变更说明", "发布时间", "操作人", ""],
       state.releases.map(
         (r) =>
@@ -284,7 +285,7 @@ function settings() {
   const s = state.settings;
   return heading("WORKSPACE SETTINGS", "工作空间设置", "管理组织、同步策略和浏览器代理接入。", button("保存设置", "save-settings", "check", true)) +
     `<form id="settings-form"><div class="form-grid"><section class="panel form-panel"><h2>组织设置</h2><p>当前工作空间统一管理员工与资源。</p>${field("工作空间名称", "workspace", s.workspace)}${select("每人设备上限", "limit", [1, 2, 3, 5, 10].map((n) => [n, n + " 台"]), s.limit)}${select("订阅刷新间隔", "interval", [[15, "15 分钟"], [30, "30 分钟"], [60, "1 小时"], [360, "6 小时"]], s.interval)}<p>外部定时任务调用刷新接口时，服务端按此间隔判断哪些订阅需要更新。</p></section>
-    <section class="panel form-panel"><h2>客户端授权策略</h2><p>现有桌面客户端沿用当前连接方式，Chrome 扩展直连浏览器兼容的已授权代理节点。</p>${select("客户端配置有效期", "grace", [[1, "1 小时"], [4, "4 小时"], [24, "24 小时"]], s.grace)}<p>客户端运行期间定期在线校验和续期。员工停用、设备撤销或主动退出后停止使用。</p></section>
+    <section class="panel form-panel"><h2>客户端授权策略</h2><p>现有桌面客户端沿用当前连接方式，Chrome 扩展直连浏览器兼容的已授权代理节点。</p>${select("配置生效方式", "autoSync", [["false","手动发布"],["true","自动同步资源池"]], String(s.autoSync===true))}<p>自动模式下，资源池保存及已选线路更新后自动同步，无需逐次发布；订阅新出现的线路仍需勾选授权。</p>${select("客户端配置有效期", "grace", [[1, "1 小时"], [4, "4 小时"], [24, "24 小时"]], s.grace)}<p>客户端运行期间定期在线校验和续期。员工停用、设备撤销或主动退出后停止使用。</p></section>
     <section class="panel form-panel"><h2>飞书身份与组织同步</h2><p>在飞书集成中配置应用、检查权限并同步员工。</p><div class="detail-row"><span>应用配置</span>${badge(state.environment.feishu ? "已配置" : "未配置", "neutral")}</div><div class="detail-row"><span>最近同步</span><b>${fmtDate(state.feishu?.lastSync?.at)}</b></div><button type="button" class="btn" data-action="feishu-config" style="margin-top:18px">${icon("settings")}配置飞书集成</button><p>同步不会自动授权新员工。明确离职、冻结或不再可见的已同步员工会被停用。</p></section>
     ${browserClientCard()}
     <section class="panel form-panel"><h2>服务部署</h2><p>${state.environment.deployed ? "当前服务运行于 Google Cloud Run。" : "Cloud Run 部署文件已提供，尚未执行云端部署。"}</p><div class="detail-row"><span>当前数据库</span><b>${esc(state.environment.database)}</b></div><div class="detail-row"><span>当前环境</span><b>${state.environment.local ? "本机开发" : "服务端环境"}</b></div><div class="detail-row"><span>Cloud Run 持久化</span><b>外部 PostgreSQL</b></div><p>控制服务管理身份和配置，Chrome 扩展直接连接已授权的兼容代理节点。</p></section></div></form>`;
@@ -434,7 +435,7 @@ function publish(rollbackId) {
   modal(
     r ? "回滚配置" : "发布配置快照",
     r
-      ? "将历史内容发布为更高版本，员工授权仍按当前权限校验。"
+      ? "将历史内容恢复为更高版本，并暂停自动同步；员工授权仍按当前权限校验。"
       : "包含当前所有资源池的节点快照。",
     `<label class="field"><span>变更说明</span><textarea name="note" required maxlength="500">${r ? "回滚至 v" + r.revision : ""}</textarea></label>`,
     "确认发布",
@@ -506,6 +507,7 @@ const actions = {
     const d = Object.fromEntries(new FormData($("#settings-form")));
     for (const k of ["interval", "limit", "grace"]) d[k] = Number(d[k]);
     d.deliveryMode = state.settings.deliveryMode;
+    d.autoSync = d.autoSync === "true";
     await api("/settings", "PUT", d);
     await reload();
     notify("设置已保存");
@@ -514,7 +516,7 @@ const actions = {
     modal(
       "从资源到员工",
       "按以下步骤启用服务。",
-      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. Chrome 扩展中选择浏览器兼容的已授权节点并连接，无需额外服务器。</p>',
+      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 启用自动同步，或手动发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. Chrome 扩展中选择浏览器兼容的已授权节点并连接，无需额外服务器。</p>',
       null,
     ),
   notifications: () => { go("settings"); notify("Chrome 扩展接入说明可在工作空间设置中查看。"); },
@@ -571,7 +573,7 @@ document.addEventListener("click", async (e) => {
       modal(
         "资源详情",
         esc(r.name),
-        `<div class="detail-row"><span>节点数量</span><b>${r.nodeCount}</b></div><div class="detail-row"><span>最近同步</span><b>${fmtDate(r.updatedAt)}</b></div><p class="guide-text">节点密钥与上游订阅地址不返回到管理页面。更新资源后需发布新版本才能应用快照。</p>`,
+        `<div class="detail-row"><span>节点数量</span><b>${r.nodeCount}</b></div><div class="detail-row"><span>最近同步</span><b>${fmtDate(r.updatedAt)}</b></div><p class="guide-text">节点密钥与上游订阅地址不返回到管理页面。${esc(deliveryHint())}。</p>`,
         null,
       );
     }

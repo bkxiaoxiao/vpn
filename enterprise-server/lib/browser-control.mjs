@@ -61,16 +61,19 @@ export class BrowserControl {
     return { ...assigned, nodes, pools, excluded: assigned.nodes.filter(n => !ids.has(n.id)).map(n => ({ name: n.name, reason: issue(n.outbound) })) };
   }
   async directPolicy(session) {
+    const countries=await this.db.tx(t=>this.state(t,session,true));
+    await this.service.countries.ensure(countries.nodes);
     return this.db.tx(async t => {
       const state = await this.state(t, session, true);
       const names = await this.service.clientRouteNames(t, state.nodes);
+      const presentation=await this.service.clientRouteMetadata(t,state.nodes);
       let binding = await t.get("browserDirectConnections", session.id);
       const selected = binding && state.nodes.find(node => node.id === binding.routeId);
       if (binding && (!selected || binding.expires <= Date.now())) { await t.del("browserDirectConnections",session.id); binding = null; }
       const fingerprint = selected && binding ? this.directFingerprint(selected) : "";
       return { mode:"direct", authentication:"feishu", deviceId:session.deviceId, revision:state.revision,
         expiresAt:new Date(Math.min(session.expires,Date.now()+120_000)).toISOString(), resourcePools:state.pools,
-        routes:state.nodes.map(node => ({id:node.id,name:names.get(node.id),protocol:chromeProxy(node.outbound).scheme})), excludedRoutes:state.excluded,
+        routes:state.nodes.map(node => ({...presentation.get(node.id),id:node.id,name:names.get(node.id),displayName:presentation.get(node.id).name,protocol:chromeProxy(node.outbound).scheme})), excludedRoutes:state.excluded,
         connection:{enabled:!!binding,ready:!!binding,routeId:binding?.routeId || "",fingerprint} };
     });
   }

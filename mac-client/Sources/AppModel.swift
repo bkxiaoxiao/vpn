@@ -18,6 +18,7 @@ import Combine
     @Published var revision:Int?
     @Published var routes:[String]=[]
     @Published var selectedRoute=""
+    @Published var routePresentation:[String:RoutePresentation]=[:]
     @Published private(set) var resourcePools: [ResourcePool] = []
     @Published private(set) var selectedPoolID = ""
     @Published private(set) var activeRoute = ""
@@ -104,10 +105,15 @@ import Combine
     }
     private func synchronize(epoch:UUID) async throws {
         let (service,bearer)=try await authorize();let next=try await service.policy(token:bearer);guard generation==epoch else{return}
-        let changed=revision != nil && (revision != next.revision || routes != next.routes)
-        if changed && isConnected {disconnect();message="组织配置已更新，连接已断开，请选择线路后重新连接。"}
+        let changed=policy != nil && (policy!.configSignature != next.configSignature || routes != next.routes)
+        if changed && isConnected {
+            let pool=next.pools.first(where:{$0.id==selectedPoolID}) ?? next.pools[0]
+            let target=next.routes.contains(activeRoute) ? activeRoute : pool.routes[0]
+            do { try await engine.start(policy:next,route:target,appRouting:appRouting,reusePort:localPort);guard generation==epoch,isAuthenticated else{engine.stop();return};activeRoute=target;selectedRoute=target }
+            catch { disconnect();throw error }
+        }
         if revision != next.revision || routes != next.routes || resourcePools != next.pools {cancelLatency();latency=RouteLatencySnapshot()}
-        policy=next;revision=next.revision;routes=next.routes;metering=next.metering;compatibilityWarning=next.compatibilityWarning;lastSync=Date()
+        routePresentation=next.routePresentation;policy=next;revision=next.revision;routes=next.routes;metering=next.metering;compatibilityWarning=next.compatibilityWarning;lastSync=Date()
         if isConnected {try engine.renewAuthorization(next)}
         resourcePools = next.pools
         if !resourcePools.contains(where: { $0.id == selectedPoolID }) { selectedPoolID = resourcePools[0].id }
@@ -254,13 +260,13 @@ import Combine
     private func forceLock(_ reason:String){
         compatibilityWarning=""
         generation=UUID();maintenance?.cancel();maintenance=nil;browserLogin.cancel();waitingForBrowser=false
-        token=nil;sessionExpires=nil;api=nil;policy=nil;isAuthenticated=false;displayName="未登录";revision=nil;routes=[];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=nil;busy=false;latency=RouteLatencySnapshot()
+        token=nil;sessionExpires=nil;api=nil;policy=nil;isAuthenticated=false;displayName="未登录";revision=nil;routes=[];routePresentation=[:];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=nil;busy=false;latency=RouteLatencySnapshot()
         disconnect();message=needsRecovery ? reason+" 请恢复网络代理。":reason
     }
     private func waitForPolicy(_ error:Error)->Bool {
         guard isAuthenticated,let failure=error as? RelayFailure,failure.isPolicyUnavailable else{return false}
         compatibilityWarning=""
-        disconnect();policy=nil;revision=nil;routes=[];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=Date();latency=RouteLatencySnapshot()
+        disconnect();policy=nil;revision=nil;routes=[];routePresentation=[:];resourcePools=[];selectedPoolID="";selectedRoute="";metering="";lastSync=Date();latency=RouteLatencySnapshot()
         message="飞书登录成功。\(failure.message)，请管理员分配并发布线路后同步配置。"
         return true
     }
@@ -281,7 +287,10 @@ import Combine
                 do{
                     _ = try await self.authorize()
                     guard self.generation==epoch else{return}
-                    if !self.busy,(self.lastSync == nil || Date().timeIntervalSince(self.lastSync!)>300 || (self.policy?.expires ?? .distantFuture)<=Date()) {try await self.synchronize(epoch:epoch)}
+                    if !self.busy,(self.lastSync == nil || Date().timeIntervalSince(self.lastSync!)>300 || (self.policy?.expires ?? .distantFuture)<=Date()) {
+                        self.busy=true;defer{if self.generation==epoch{self.busy=false}}
+                        try await self.synchronize(epoch:epoch)
+                    }
                     if !self.busy {self.refreshLatenciesIfNeeded()}
                 }catch{if self.generation==epoch{self.handleFailure(error);if !self.isAuthenticated{return}}else{return}}
             }

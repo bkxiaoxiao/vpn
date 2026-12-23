@@ -60,6 +60,7 @@ export class ControlService {
     );
     const jmsAccounts = await this.jmsUsage.list();
     const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault, jmsAccounts));
+    await this.countries.ensure(publicResources.flatMap(r=>r.nodeDetails));
     const countryCodes=await this.countries.countries(this.db,publicResources.flatMap(r=>r.nodeDetails));
     for(const resource of publicResources)for(const node of resource.nodeDetails)node.countryCode=countryCodes.get(node.id)||null;
     return {

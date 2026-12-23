@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { publicAddresses } from "../lib/public-dns.mjs";
 import { NodeCountries } from "../lib/node-countries.mjs";
 import { openStore } from "../lib/db.mjs";
+import { ControlService } from "../lib/service.mjs";
+import { vault } from "../lib/security.mjs";
 
 test("public DNS retries an unavailable resolver and excludes CNAME, private and Fake-IP answers",async()=>{
  const calls=[];
@@ -27,4 +29,10 @@ test("a delayed country lookup cannot indefinitely block an authorized connectio
  geo.refresh=()=>new Promise(resolve=>finish=resolve);
  await geo.ensure([{server:"slow.example.com"}],{timeout:10});finish();
  geo.refresh=async()=>{throw new Error("metadata unavailable");};await geo.ensure([]);
+});
+test("admin bootstrap populates domain countries without changing resources, grants or releases",async t=>{
+ const db=await openStore({file:":memory:"});t.after(()=>db.close());const s=new ControlService(db,vault("91".repeat(32)),{local:true});await s.init();
+ s.countries=new NodeCountries(db,{resolve:async()=>[{address:"8.8.8.8"}],resolvePublic:async()=>[]});
+ await s.addResource({name:"Test",vendor:"Test",content:JSON.stringify({outbounds:[{type:"trojan",tag:"Test",server:"edge.example.com",server_port:443,password:"synthetic"}]})},"test");
+ const before=await db.list("resources");const b=await s.bootstrap();assert.equal(b.resources[0].nodeDetails[0].countryCode,"US");assert.deepEqual(await db.list("resources"),before);assert.deepEqual(await db.list("releases"),[]);assert.deepEqual(await db.list("employees"),[]);
 });

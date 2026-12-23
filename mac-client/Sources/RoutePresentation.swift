@@ -6,6 +6,9 @@ struct RoutePresentation: Equatable, Codable {
     let countryCode: String?
     let quotaAvailable: Bool
     var asset: String { let c=countryCode?.lowercased() ?? "zz"; return c + (quotaAvailable ? "" : "-gray") }
+    func compactTitle(delay: String, failed: Bool = false) -> String {
+        "\(quotaAvailable && !failed ? "🟢" : "🔴") \(countryCode ?? "—") · \(name) · \(delay)"
+    }
     static func read(_ raw: Any?, routes: [String]) throws -> [String:RoutePresentation] {
         guard let raw else{return [:]}
         guard let rows=raw as? [[String:Any]] else{throw RelayFailure("线路图标信息无效")}

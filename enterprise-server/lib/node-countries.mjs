@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { Reader } from "mmdb-lib";
 import { hash } from "./security.mjs";
 import { isPublicIp } from "./subscriptions.mjs";
+import { publicAddresses } from "./public-dns.mjs";
 
 let database;
 export function ipCountry(ip) {
@@ -14,19 +15,25 @@ export const countryFlag = code => /^[A-Z]{2}$/.test(code||"") ? [...code].map(c
 export const serverHost = server => String(server||"").toLowerCase().replace(/^\[|\]$/g,"").replace(/\.$/,"");
 
 export class NodeCountries {
-  constructor(db,{resolve=dns.lookup,locate=ipCountry}={}){Object.assign(this,{db,resolve,locate});}
+  constructor(db,{resolve=dns.lookup,locate=ipCountry,resolvePublic=publicAddresses}={}){Object.assign(this,{db,resolve,locate,resolvePublic});this.pending=new Map();}
   async refresh(nodes,{force=false}={}) {
     const cache=new Map((await this.db.list("nodeCountries")).map(r=>[r.host,r]));
-    const hosts=[...new Set(nodes.map(n=>serverHost(n.server||n.outbound?.server)).filter(Boolean))];
-    const due=hosts.filter(h=>force||!cache.has(h)||Date.parse(cache.get(h).expiresAt)<=Date.now());let index=0,updated=0;
+    // Literal IPs are looked up directly in memory by countries(). Do not add
+    // network/database work to every policy request for those common nodes.
+    const hosts=[...new Set(nodes.map(n=>serverHost(n.server||n.outbound?.server)).filter(h=>h&&!isIP(h)))];
+    const due=hosts.filter(h=>force||!cache.has(h)||cache.get(h).lookupVersion!==2||Date.parse(cache.get(h).expiresAt)<=Date.now());let index=0,updated=0;
     await Promise.all(Array.from({length:Math.min(8,due.length)},async()=>{
-      while(index<due.length){const host=due[index++];let addresses=[];
+      while(index<due.length){const host=due[index++];if(this.pending.has(host)){await this.pending.get(host);continue;}
+        const work=(async()=>{let addresses=[],source="system";
         try {if(isIP(host))addresses=[{address:host}];else {let timer;try{addresses=await Promise.race([this.resolve(host,{all:true,verbatim:true}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("DNS_TIMEOUT")),2000);})]);}finally{clearTimeout(timer);}}}catch{}
-        const ips=[...new Set(addresses.map(a=>a.address))];
-        const codes=ips.map(ip=>this.locate(ip));
-        const code=codes.length&&codes.every(c=>c&&c===codes[0])?codes[0]:null;
-        const record={id:hash(host),host,countryCode:code,ips,checkedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+(code?24:1)*3600000).toISOString()};
+        addresses=addresses.filter(a=>isIP(a.address)&&isPublicIp(a.address));
+        if(!addresses.length&&!isIP(host)){try{addresses=await this.resolvePublic(host);source="public-dns";}catch{}}
+        const ips=[...new Set(addresses.map(a=>a.address).filter(ip=>isIP(ip)&&isPublicIp(ip)))].sort((a,b)=>isIP(a)-isIP(b));
+        const ipCountries=ips.map(ip=>({ip,countryCode:this.locate(ip)}));
+        const selected=ipCountries.find(row=>row.countryCode),code=selected?.countryCode||null;
+        const record={id:hash(host),host,countryCode:code,countryIp:selected?.ip||null,ipCountries,ips,source,lookupVersion:2,checkedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+(code?3600:300)*1000).toISOString()};
         await this.db.tx(t=>t.put("nodeCountries",record.id,record));updated++;
+        })();this.pending.set(host,work);try{await work;}finally{this.pending.delete(host);}
       }
     }));return {checked:due.length,updated};
   }

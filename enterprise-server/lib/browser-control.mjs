@@ -61,6 +61,8 @@ export class BrowserControl {
     return { ...assigned, nodes, pools, excluded: assigned.nodes.filter(n => !ids.has(n.id)).map(n => ({ name: n.name, reason: issue(n.outbound) })) };
   }
   async directPolicy(session) {
+    const countries=await this.db.tx(t=>this.state(t,session,true));
+    await this.service.countries.refresh(countries.nodes);
     return this.db.tx(async t => {
       const state = await this.state(t, session, true);
       const names = await this.service.clientRouteNames(t, state.nodes);

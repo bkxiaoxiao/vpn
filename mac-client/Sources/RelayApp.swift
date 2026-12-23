@@ -59,14 +59,12 @@ struct MainView:View {
                             ForEach(model.resourcePools) { pool in Text(pool.name + " · \(pool.routes.count) 条").tag(pool.id) }
                         }.disabled(model.busy).accessibilityIdentifier("pool-picker")
                         HStack {
-                            Picker("选择线路",selection:Binding(get:{model.selectedRoute},set:{route in Task{await model.chooseRoute(route)}})) {
-                                Text("请选择线路…").tag("")
-                                ForEach(model.visibleRoutes,id:\.self) { route in Label { Text(routeLabel(route)) } icon: { Image(nsImage:flag(route)).resizable().frame(width:24,height:16) }.tag(route) }
-                            }.disabled(model.busy).accessibilityIdentifier("route-picker")
+                            RoutePicker(items:model.visibleRoutes.map{RouteMenuItem(id:$0,title:routeLabel($0))},selection:Binding(get:{model.selectedRoute},set:{route in Task{await model.chooseRoute(route)}})).disabled(model.busy)
                             Button(model.measuringLatency ? "测速中…" : "手动测速") { Task { await model.manualLatency() } }.disabled(!model.canMeasure).accessibilityIdentifier("manual-latency")
                         }
                         if model.isConnected { Text("当前连接：" + routeName(model.activeRoute) + (model.visibleRoutes.contains(model.activeRoute) ? "" : "（其他资源池；选择上方线路可切换）")).font(.system(size:9)).foregroundStyle(.secondary) }
                         HStack(spacing:6){if model.measuringLatency{ProgressView().controlSize(.mini)};Text(model.measuringLatency ? "正在检测线路延迟…":model.poolLatencyDate.map{"延迟更新于 "+$0.formatted(date:.omitted,time:.shortened)+" · 每小时更新"} ?? "可手动检测当前资源池，连接后每小时更新").font(.system(size:9)).foregroundStyle(.secondary)}
+                        Text("红绿圆圈表示可用流量；最近测速不可达时标红。国家按服务器 IP 属地显示。").font(.system(size:9)).foregroundStyle(.secondary)
                         Text(model.metering=="gateway" ? "企业网关计量模式":"外购节点直连 · 不包含企业网关用量统计").font(.system(size:10)).foregroundStyle(.secondary)
                         if !model.compatibilityWarning.isEmpty { Text(model.compatibilityWarning).font(.system(size:10)).foregroundStyle(.orange).textSelection(.enabled) }}
                     Divider()
@@ -91,12 +89,9 @@ struct MainView:View {
             }.padding(30).frame(maxWidth:.infinity,alignment:.topLeading) }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(red:0.975,green:0.981,blue:0.975))
         }.foregroundStyle(Color(red:0.11,green:0.19,blue:0.15)).sheet(isPresented:$showAppRouting) { AppRoutingView(model:model) }
     }
-    private func routeLabel(_ route:String)->String { routeName(route) + " · " + model.latency.label(for:route,measuring:model.measuringLatency) }
-    private func routeName(_ route:String)->String {(model.routePresentation[route] ?? .fallback(route)).name}
-    private func flag(_ route:String)->NSImage {
-        let info=model.routePresentation[route] ?? .fallback(route)
-        let url=Bundle.main.url(forResource:info.asset,withExtension:"png",subdirectory:"flags") ?? Bundle.main.url(forResource:"zz-gray",withExtension:"png",subdirectory:"flags")
-        return url.flatMap{NSImage(contentsOf:$0)} ?? NSImage(systemSymbolName:"globe",accessibilityDescription:"国家未知")!
+    private func routeLabel(_ route:String)->String {
+        (model.routePresentation[route] ?? .fallback(route)).compactTitle(delay:model.latency.label(for:route,measuring:model.measuringLatency),failed:model.latency.values[route] == .unreachable)
     }
+    private func routeName(_ route:String)->String {(model.routePresentation[route] ?? .fallback(route)).name}
     private func step(_ number:String,_ title:String,done:Bool)->some View{HStack(spacing:7){Text(done ? "✓":number).font(.system(size:10,weight:.semibold)).frame(width:23,height:23).background(done ? forest.opacity(0.13):Color.gray.opacity(0.08),in:Circle()).foregroundStyle(done ? forest:.secondary);Text(title).font(.system(size:10)).foregroundStyle(done ? forest:.secondary)}.frame(maxWidth:.infinity)}
 }

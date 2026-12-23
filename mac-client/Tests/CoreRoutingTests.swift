@@ -107,6 +107,8 @@ import Foundation
         var displayData:[String:Any] = ["authentication":"feishu","revision":2,"expiresAt":ISO8601DateFormatter().string(from:Date().addingTimeInterval(600)),"config":authorized.config,"routeMetadata":[["tag":authorized.routes[0],"name":"Friendly route","countryCode":"US","quotaAvailable":true]]]
         let colorful=try Policy(data:JSONSerialization.data(withJSONObject:displayData))
         assert(colorful.routePresentation[authorized.routes[0]]?.asset == "us")
+        assert(colorful.routePresentation[authorized.routes[0]]?.compactTitle(delay:"1956 ms") == "🟢 US · Friendly route · 1956 ms")
+        assert(colorful.routePresentation[authorized.routes[0]]?.compactTitle(delay:"超时/不可达",failed:true) == "🔴 US · Friendly route · 超时/不可达")
         try engine.renewAuthorization(colorful);assert(engine.runId == run)
         displayData["routeMetadata"]=[["tag":authorized.routes[0],"name":"Friendly route","countryCode":"US","quotaAvailable":false]]
         let gray=try Policy(data:JSONSerialization.data(withJSONObject:displayData));try engine.renewAuthorization(gray)

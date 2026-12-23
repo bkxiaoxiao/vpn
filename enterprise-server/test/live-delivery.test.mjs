@@ -60,7 +60,8 @@ test("country lookup uses public resolved IPs, caches shared hosts and never gue
  const geo=new NodeCountries(db,{resolve:async()=>{calls++;return[{address:"8.8.8.8"}]},locate:ip=>ip==="8.8.8.8"?"US":null});
  const nodes=[{id:"a",name:"JP",server:"host.example.com"},{id:"b",server:"host.example.com"}];await geo.refresh(nodes);await geo.refresh(nodes);assert.equal(calls,1);
  assert.equal(await db.tx(async t=>(await geo.countries(t,nodes)).get("a")),"US");
- const mixed=new NodeCountries(db,{resolve:async()=>[{address:"8.8.8.8"},{address:"1.1.1.1"}],locate:ip=>ip==="8.8.8.8"?"US":"AU"});await mixed.refresh(nodes,{force:true});assert.equal(await db.tx(async t=>(await mixed.countries(t,nodes)).get("a")),null);
+ const mixed=new NodeCountries(db,{resolve:async()=>[{address:"8.8.8.8"},{address:"1.1.1.1"}],locate:ip=>ip==="8.8.8.8"?"US":"AU"});await mixed.refresh(nodes,{force:true});assert.equal(await db.tx(async t=>(await mixed.countries(t,nodes)).get("a")),"US");
+ assert.deepEqual((await db.list("nodeCountries"))[0].ipCountries,[{ip:"8.8.8.8",countryCode:"US"},{ip:"1.1.1.1",countryCode:"AU"}]);
  assert.equal(ipCountry("127.0.0.1"),null);assert.equal(ipCountry("8.8.8.8"),"US");assert.equal(countryFlag("US"),"🇺🇸");
 });
 test("stable route presentation separates quota/country changes from runtime identifiers and keeps legacy tags",async t=>{

@@ -11,7 +11,7 @@ import { NodeCountries } from "./node-countries.mjs";
 export class ControlService {
   constructor(db, vault, config, fetcher = fetchSubscription, jmsFetcher = fetchJmsCounter) {
     Object.assign(this, { db, vault, config, fetcher, jmsFetcher });
-    this.countries=new NodeCountries(db,config.local?{resolve:async()=>[]}:{});
+    this.countries=new NodeCountries(db,config.local?{resolve:async()=>[],resolvePublic:async()=>[]}:{});
   }
   async init() {
     await this.db.tx(async (t) => {
@@ -60,6 +60,8 @@ export class ControlService {
     );
     const jmsAccounts = await this.jmsUsage.list();
     const publicResources = resources.filter(r => !r.deletedAt).map(r => resourceView(r, this.vault, jmsAccounts));
+    const countryCodes=await this.countries.countries(this.db,publicResources.flatMap(r=>r.nodeDetails));
+    for(const resource of publicResources)for(const node of resource.nodeDetails)node.countryCode=countryCodes.get(node.id)||null;
     return {
       refreshJob: await this.db.get("jobs","subscription-refresh"),
       resources: publicResources,
@@ -491,6 +493,13 @@ export class ControlService {
   async clientRouteMetadata(t,nodes) { return clientRouteNames(t,this.vault,nodes,{metadata:true,countries:await this.countries.countries(t,nodes)}); }
   async clientPolicy(session, { stableRouteIds=false } = {}) {
     this.requireFeishu(session);
+    const countryNodes=await this.db.tx(async t=>{
+      const d=await t.get("devices",session.deviceId);
+      if(!d||d.revokedAt)fail("设备已停用",403);
+      if((await t.get("settings","main")).deliveryMode==="gateway")return [];
+      return (await this.assignedNodes(t,d.employeeId)).nodes;
+    });
+    await this.countries.refresh(countryNodes);
     return this.db.tx(async (t) => {
       const d = await t.get("devices", session.deviceId);
       if (!d || d.revokedAt) fail("设备已停用", 403);

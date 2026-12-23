@@ -149,7 +149,7 @@ function editResource(r) {
     ${select('更新节点来源','sourceAction',[['keep','保留现有来源和节点'],['url','替换为新的 HTTPS 订阅'],['content','替换为手动节点 / 配置（停止订阅刷新）']],'keep')}
     <label class="field"><span>新的 HTTPS 订阅链接</span><input name="url" type="url" autocomplete="off" placeholder="仅替换时填写；现有地址不回显"></label>
     <label class="field"><span>新的节点链接 / Clash / sing-box 配置</span><textarea name="content" rows="5" autocomplete="off" placeholder="仅替换节点时填写；密钥不回显"></textarea></label>
-    <p class="form-hint">保存名称等信息不会覆盖原订阅地址或密钥。替换来源会重新解析；资源池中的失效节点需重新选择并发布。</p>`, '保存修改', async d => {
+    <p class="form-hint">保存名称等信息不会覆盖原订阅地址或密钥。替换来源会重新解析；资源池中的失效节点需重新选择，再按当前同步模式生效。</p>`, '保存修改', async d => {
       const body = { name:d.get('name'), vendor:d.get('vendor'), format:d.get('format'), version:r.version };
       const mode = d.get('sourceAction');
       if (mode !== 'keep') { const key = mode === 'url' ? 'url' : 'content'; body[key] = d.get(key).trim(); if (!body[key]) throw Error('请填写新的订阅链接或配置'); }
@@ -160,7 +160,7 @@ function editResource(r) {
 function editNode(r, n) {
   modal('编辑节点', `${esc(r.name)} · ${esc(n.protocol)}`, `${field('节点名称','name',n.name)}${field('服务器域名 / IP','server',n.server)}${field('端口','port',n.port,'number')}
     <label class="field"><span>替换节点连接配置（选填）</span><textarea name="content" rows="5" autocomplete="off" placeholder="一条节点 URI 或只含一条出站的 sing-box JSON"></textarea><small>留空保留原协议与密钥；修改密码或协议时粘贴完整新节点。</small></label>
-    <p class="form-hint">修改保存在本地并优先于供应商刷新。节点 ID 与资源池选择保持；发布后生效。“重置修改”可恢复上游节点。</p>`, '保存节点', d => {
+    <p class="form-hint">修改保存在本地并优先于供应商刷新。节点 ID 与资源池选择保持；${esc(deliveryHint())}。“重置修改”可恢复上游节点。</p>`, '保存节点', d => {
       const body = { version:r.version };
       if (d.get('name') !== n.name) body.name = d.get('name');
       if (d.get('server') !== n.server) body.server = d.get('server');
@@ -173,7 +173,7 @@ function confirmResourceAction(r, action, n) {
   const deleting = action === 'delete', restoring = action === 'restore';
   const target = n ? n.name : r.name, affected = resourceImpact(r,n?.id);
   const verb = deleting ? '删除' : restoring ? '恢复' : '重置修改';
-  modal(`${verb}${n ? '节点' : '资源'}`, esc(target), `<p class="guide-text">${deleting ? '移入回收站，可恢复。后续下发配置会排除此资源/节点；已连接客户端在下次同步后停止使用相关线路。' : restoring ? '恢复后保留原资源池选择；历史已发布配置中的原线路可再次下发。' : '移除本地覆盖，恢复供应商原节点。发布新版本后生效。'}</p>
+  modal(`${verb}${n ? '节点' : '资源'}`, esc(target), `<p class="guide-text">${deleting ? '移入回收站，可恢复。后续下发配置会排除此资源/节点；已连接客户端在下次同步后停止使用相关线路。' : restoring ? '恢复后保留原资源池选择；历史已发布配置中的原线路可再次下发。' : '移除本地覆盖，恢复供应商原节点。'+esc(deliveryHint())+'。'}</p>
     <p class="guide-text">关联资源池：${esc(affected.join('、') || '无')}。资源池和员工账号不会被删除。</p>`, `确认${verb}`, () => {
       const path = `/resources/${r.id}${n ? '/nodes/'+n.id : ''}`;
       return done(path+(deleting ? '' : '/'+(restoring ? 'restore' : 'reset')),deleting ? 'DELETE' : 'POST',{version:r.version},`${verb}成功`);
@@ -181,7 +181,7 @@ function confirmResourceAction(r, action, n) {
 }
 actions['resource-trash'] = () => {
   const rows = state.deletedResources || [];
-  modal('资源回收站','恢复保留原资源池关系；不会自动刷新或发布新版本。',table(['资源','供应商','删除时间','操作'],rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.vendor)}</td><td>${fmtDate(r.deletedAt)}</td><td><button type="button" class="text-link" data-restore-resource="${r.id}">恢复</button></td></tr>`)) || '<p>回收站为空</p>',null);
+  modal('资源回收站','恢复保留原资源池关系；不重新拉取上游，按当前同步模式生效。',table(['资源','供应商','删除时间','操作'],rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.vendor)}</td><td>${fmtDate(r.deletedAt)}</td><td><button type="button" class="text-link" data-restore-resource="${r.id}">恢复</button></td></tr>`)) || '<p>回收站为空</p>',null);
   $('#overlay .modal').classList.add('wide-modal');
 };
 document.addEventListener('click', async e => {

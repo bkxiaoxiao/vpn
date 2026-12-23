@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 const root=new URL('./',import.meta.url),files=(await readdir(new URL('flags/',root))).filter(f=>f.endsWith('-gray.png'));
 assert.ok(files.length>=250);
+const androidFiles=await readdir(new URL('android-res/drawable-nodpi/',root));assert.ok(androidFiles.every(f=>/^flag_[a-z]{2}(?:_gray)?\.png$/.test(f)),"Android resource names must be valid");
 for(const file of files){
  const {data,info}=await sharp(new URL('flags/'+file,root).pathname).removeAlpha().raw().toBuffer({resolveWithObject:true});
  assert.equal(info.width,60);assert.equal(info.height,40);assert.equal(info.channels,3);

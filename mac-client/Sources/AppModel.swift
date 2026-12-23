@@ -109,7 +109,7 @@ import Combine
         if changed && isConnected {
             let pool=next.pools.first(where:{$0.id==selectedPoolID}) ?? next.pools[0]
             let target=next.routes.contains(activeRoute) ? activeRoute : pool.routes[0]
-            do { try await engine.start(policy:next,route:target,appRouting:appRouting,reusePort:localPort);activeRoute=target;selectedRoute=target }
+            do { try await engine.start(policy:next,route:target,appRouting:appRouting,reusePort:localPort);guard generation==epoch,isAuthenticated else{engine.stop();return};activeRoute=target;selectedRoute=target }
             catch { disconnect();throw error }
         }
         if revision != next.revision || routes != next.routes || resourcePools != next.pools {cancelLatency();latency=RouteLatencySnapshot()}
@@ -287,7 +287,10 @@ import Combine
                 do{
                     _ = try await self.authorize()
                     guard self.generation==epoch else{return}
-                    if !self.busy,(self.lastSync == nil || Date().timeIntervalSince(self.lastSync!)>300 || (self.policy?.expires ?? .distantFuture)<=Date()) {try await self.synchronize(epoch:epoch)}
+                    if !self.busy,(self.lastSync == nil || Date().timeIntervalSince(self.lastSync!)>300 || (self.policy?.expires ?? .distantFuture)<=Date()) {
+                        self.busy=true;defer{if self.generation==epoch{self.busy=false}}
+                        try await self.synchronize(epoch:epoch)
+                    }
                     if !self.busy {self.refreshLatenciesIfNeeded()}
                 }catch{if self.generation==epoch{self.handleFailure(error);if !self.isAuthenticated{return}}else{return}}
             }

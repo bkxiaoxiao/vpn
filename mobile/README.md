@@ -1,6 +1,10 @@
-# Relay Android / iOS 企业客户端 0.1.0
+# Relay Android / iOS 企业客户端 0.1.1
 
 原生 Android Java + VpnService、iOS SwiftUI + NEPacketTunnelProvider，使用固定的 sing-box/libbox 1.13.21。默认企业服务地址为 `https://vpn-243359801139.asia-east1.run.app`。
+
+## 本版更新
+
+国家旗帜与套餐流量状态合并显示：有剩余流量彩色，零流量、查询失败、未知或到期灰色；国家查不到显示地球。服务端启用资源池自动同步后，已选线路更新无需逐次发布；飞书认证与员工授权仍需满足。见 [配套说明](../docs/country-flags-live-delivery.md)。Android 测试签名与旧版可能不同，无法覆盖时需卸载旧测试版后重新登录。
 
 ## 已实现
 
@@ -15,7 +19,7 @@
 
 ## 安装和签名
 
-Android：支持 Android 8+ 的 arm64 真机，以及 x86_64 模拟器。`Relay-Android-0.1.0-test.apk` 是本地安装测试签名版本；正式企业分发应配置固定签名并保管密钥。不同签名之间无法覆盖升级。
+Android：支持 Android 8+ 的 arm64 真机，以及 x86_64 模拟器。`Relay-Android-0.1.1-test.apk` 是本地安装测试签名版本；正式企业分发应配置固定签名并保管密钥。不同签名之间无法覆盖升级。
 
 iOS：最低 iOS 16，提供真机未签名 IPA 和 Xcode 工程。未签名 IPA **不能直接安装到 iPhone，也不是 TestFlight 包**。获得 Apple Developer 账号后，在 Xcode 将 `Relay`、`RelayTunnel` 两个 Target 都配置为同一开发者 Team，启用 Network Extensions → Packet Tunnel，按账号调整两个 Bundle ID，并同步修改 `Shared/MobileConfig.swift` 的 `bundle` 和 `tunnelBundle`。选择登记的真机运行或归档后通过 Ad Hoc/TestFlight 分发；不需要在聊天中提供证书私钥或账号密码。
 

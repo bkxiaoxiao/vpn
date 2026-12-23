@@ -139,7 +139,7 @@ public sealed class ClientModel : INotifyPropertyChanged
             if (IsConnected) {
                 var retained=activeRoute is not null && next.Routes.Contains(activeRoute)?activeRoute:next.Pools.FirstOrDefault(p=>p.Id==selectedPool?.Id)?.Routes.FirstOrDefault() ?? next.Routes[0];
                 var retainedPort=core.Port;
-                try {await core.Start(next,retained,cancellation,AppRouting,retainedPort);activeRoute=retained;}catch{Disconnect();throw;}
+                try {await core.Start(next,retained,cancellation,AppRouting,retainedPort);if(generation!=epoch){core.Stop();return;}activeRoute=retained;}catch{Disconnect();throw;}
             }
             allRouteViews.Clear(); foreach (var route in next.Routes) allRouteViews.Add(new(route));
         }
@@ -307,7 +307,9 @@ public sealed class ClientModel : INotifyPropertyChanged
             await Authorize(CancellationToken.None);
             if (generation != epoch) return;
             if (IsConnected && !core.Running) { Disconnect(); Say("代理核心已停止，登录仍有效，请重新连接。"); }
-            if (!Busy && (lastSync is null || DateTimeOffset.UtcNow - lastSync > TimeSpan.FromMinutes(5) || policy?.Expires <= DateTimeOffset.UtcNow)) await Synchronize(epoch, CancellationToken.None);
+            if (!Busy && (lastSync is null || DateTimeOffset.UtcNow - lastSync > TimeSpan.FromMinutes(5) || policy?.Expires <= DateTimeOffset.UtcNow)) {
+                Busy=true;Changed();try{await Synchronize(epoch,CancellationToken.None);}finally{if(generation==epoch){Busy=false;Changed();}}
+            }
             if (!Busy) StartProbesIfDue();
         }
         catch (Exception error) { if (generation == epoch) HandleFailure(error); }

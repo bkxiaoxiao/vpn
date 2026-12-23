@@ -516,7 +516,7 @@ const actions = {
     modal(
       "从资源到员工",
       "按以下步骤启用服务。",
-      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. Chrome 扩展中选择浏览器兼容的已授权节点并连接，无需额外服务器。</p>',
+      '<p class="guide-text">1. 导入订阅，创建资源池。<br>2. 添加飞书员工身份并分配资源池。<br>3. 启用自动同步，或手动发布配置快照。<br>4. 员工通过飞书登录客户端或 Chrome 扩展。<br>5. Chrome 扩展中选择浏览器兼容的已授权节点并连接，无需额外服务器。</p>',
       null,
     ),
   notifications: () => { go("settings"); notify("Chrome 扩展接入说明可在工作空间设置中查看。"); },
@@ -573,7 +573,7 @@ document.addEventListener("click", async (e) => {
       modal(
         "资源详情",
         esc(r.name),
-        `<div class="detail-row"><span>节点数量</span><b>${r.nodeCount}</b></div><div class="detail-row"><span>最近同步</span><b>${fmtDate(r.updatedAt)}</b></div><p class="guide-text">节点密钥与上游订阅地址不返回到管理页面。更新资源后需发布新版本才能应用快照。</p>`,
+        `<div class="detail-row"><span>节点数量</span><b>${r.nodeCount}</b></div><div class="detail-row"><span>最近同步</span><b>${fmtDate(r.updatedAt)}</b></div><p class="guide-text">节点密钥与上游订阅地址不返回到管理页面。${esc(deliveryHint())}。</p>`,
         null,
       );
     }

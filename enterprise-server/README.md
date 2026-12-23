@@ -277,3 +277,8 @@ sing-box 1.13 不支持 SOCKS+TLS 出站。资源与发布快照保留原始 TLS
 当前允许 `justmysocks.net` / `justmysocks6.net` 的 HTTPS `/members/getbwcounter.php?service=...&id=...`，验证全部 DNS 结果并固定公网地址，不跟随重定向，限制 10 秒超时和 64 KiB 响应。只解析有效整数 `monthly_bw_limit_b`、`bw_counter_b`、`bw_reset_day_of_month`，分别显示总量、已用、剩余与每月重置日；重置日不是到期日，该 API 未提供套餐到期时间。JMS 的 GB/TB 以十进制展示。
 
 “检测流量 / 到期信息”同时更新当前资源涉及的已关联 JMS 服务，即使转换订阅没有 `Subscription-Userinfo` 也可显示套餐数据；手动节点同样支持。现有订阅刷新任务会按服务去重刷新，检测失败保留上次成功数据并显示错误标记。关联与单独检测不会修改节点、资源池、发布版本或员工授权，无需数据库结构迁移。
+
+
+## 资源池自动同步与国旗状态
+
+配置生效模式、订阅轮换匹配、国家库来源及 Cloud Scheduler 部署计划见 [配套说明](../docs/country-flags-live-delivery.md)。现有工作空间保持手动模式，须在工作空间设置启用自动同步；定时任务部署脚本默认仅预览。
